@@ -20,7 +20,7 @@ const GOAL_TURN = 0.8;
 // CENTRE SPIRAL
 // the last lane winds in to the middle, one wrap per pitch
 export const SPIRAL_PITCH = 0.7;
-const LOOP_R = 0.12; // change centre circle here; keep under half a lane
+const LOOP_R = 0.95; // change centre circle round the goal stone here; keep over half a lane
 const SPIRAL_PULL = 2;
 const BEND_REACH = 0.6;
 const GROW = 0.12; // change lane overlap round the centre here

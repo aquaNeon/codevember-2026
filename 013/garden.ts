@@ -41,6 +41,9 @@ const GATE: Stone[] = [
   [0.1, 0.95, 0.32, 1.15, 0.5, 0.8],
   [0.25, -0.92, 0.26, 1.1, -0.4, 0.8],
 ];
+// GOAL
+// one stone at the centre, in lanes from it, the closing loop wraps round it
+const GOAL: Stone = [0, 0, 0.4, 1.12, 0.5, 0.72];
 const STONES_TALL: Stone[] = [
   [0.2, 0.89, 1.5, 1.25, 0.3, 0.62],
   [0.43, 0.95, 0.65, 1.1, -0.5, 0.7],
@@ -633,12 +636,25 @@ export class Garden {
     const ex = (gx - ix) / el;
     const ey = (gy - iy) / el;
     for (let i = 0; i < STONES; i++) {
-      const gate = i >= set.length;
-      const [fx, fy, sr, stretch, angle, height] = gate ? GATE[i - set.length] : set[i];
+      const goal = i === set.length + GATE.length;
+      const gate = i >= set.length && !goal;
+      const [fx, fy, sr, stretch, angle, height] = goal
+        ? GOAL
+        : gate
+          ? GATE[i - set.length]
+          : set[i];
       // GATE FRAME
       // fx along the entrance, fy across it
-      this.stoneData[i * 4] = gate ? gx + ex * fx - ey * fy : (fx * w - this.cx) / this.unit;
-      this.stoneData[i * 4 + 1] = gate ? gy + ey * fx + ex * fy : -(fy * h - this.cy) / this.unit;
+      this.stoneData[i * 4] = goal
+        ? fx
+        : gate
+          ? gx + ex * fx - ey * fy
+          : (fx * w - this.cx) / this.unit;
+      this.stoneData[i * 4 + 1] = goal
+        ? fy
+        : gate
+          ? gy + ey * fx + ex * fy
+          : -(fy * h - this.cy) / this.unit;
       this.stoneData[i * 4 + 2] = sr;
       this.stoneData[i * 4 + 3] = i * 1.7 + 0.3;
       this.shapeData[i * 4] = stretch;

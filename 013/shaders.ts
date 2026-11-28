@@ -2,7 +2,7 @@ import { R_CENTRE, R_OUT } from "./path";
 
 const f = (n: number) => n.toFixed(4);
 
-export const STONES = 6;
+export const STONES = 7;
 export const S_ENCODE = 65000;
 const PIVOT_MAX = "4.0";
 
@@ -171,37 +171,36 @@ vec4 readMap(vec2 mp) {
 }
 
 // BARE
-// sand where no lane runs inside the centre
-float bare(float r) { return BERM * smoothstep(R_CENTRE - 0.6, R_CENTRE - 0.1, r); }
+// sand where no lane runs inside the centre; full height on the goal stone's island
+float bare(float r) {
+  return BERM * max(smoothstep(R_CENTRE - 0.6, R_CENTRE - 0.1, r), 1.0 - smoothstep(0.5, 0.75, r));
+}
 
 float rimGate(float s) { return smoothstep(uSpiral + 1.0, uSpiral + 2.0, s); }
 
 // NEARBY
-// disc mean of coverage, softness and rim gate; hides half-res steps
-vec3 tap(vec2 mp) {
-  vec2 b = floor(mp);
-  vec2 fr = mp - b;
-  ivec2 i = ivec2(b);
-  vec3 acc = vec3(0.0);
-  for (int k = 0; k < 4; k++) {
-    ivec2 o = ivec2(k & 1, k >> 1);
-    uvec4 t = texelFetch(uMap, clamp(i + o, ivec2(0), mapSize - 1), 0);
-    float w = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y);
-    float sf = float(t.a) / 65535.0;
-    if (t.r > 0u) acc += w * vec3(1.0, sf, sf * rimGate(float(t.r - 1u) / ${f(S_ENCODE)} * uLen));
-  }
-  return acc;
-}
-
+// smooth-kernel mean of coverage, softness and rim gate over a texel lattice
 vec3 nearby(vec2 mp) {
-  float reach = GAP_BLEND * uUnit * uMapScale;
-  vec3 acc = tap(mp);
-  for (int k = 0; k < 8; k++) {
-    float a = float(k) * 0.7854;
-    vec2 o = vec2(cos(a), sin(a));
-    acc += tap(mp + o * reach) + tap(mp + o * reach * 0.5);
+  float reach = max(GAP_BLEND * uUnit * uMapScale, 3.0);
+  int stride = max(1, int(reach / 5.0 + 0.5));
+  int n = int(reach) / stride + 1;
+  ivec2 c = ivec2(floor(mp / float(stride) + 0.5)) * stride;
+  vec3 acc = vec3(0.0);
+  float sum = 0.0;
+  for (int y = -n; y <= n; y++) {
+    for (int x = -n; x <= n; x++) {
+      ivec2 p = c + ivec2(x, y) * stride;
+      vec2 d = (vec2(p) - mp) / reach;
+      float w = max(0.0, 1.0 - dot(d, d));
+      w *= w;
+      if (w == 0.0) continue;
+      sum += w;
+      uvec4 t = texelFetch(uMap, clamp(p, ivec2(0), mapSize - 1), 0);
+      float sf = float(t.a) / 65535.0;
+      if (t.r > 0u) acc += w * vec3(1.0, sf, sf * rimGate(float(t.r - 1u) / ${f(S_ENCODE)} * uLen));
+    }
   }
-  return vec3(acc.x / 17.0, acc.yz / max(acc.x, 1e-3));
+  return vec3(acc.x / sum, acc.yz / max(acc.x, 1e-3));
 }
 
 float zone(float r) { return 1.0 - smoothstep(R_CENTRE + GAP_ZONE - 0.3, R_CENTRE + GAP_ZONE, r); }

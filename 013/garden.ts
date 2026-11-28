@@ -23,7 +23,7 @@ const WALK_UPS = 5; // change self-walk speed here
 const KEY_UNITS = 0.6;
 const METRES_PER_UNIT = 0.6;
 const SUN_AZ_RAD = 2.3;
-const SUN_EL_RAD = 0.34;
+const SUN_EL_RAD = 0.4;
 const AO_UNITS = 0.35;
 
 export type Phase = "rest" | "raking" | "walking" | "centre" | "back";

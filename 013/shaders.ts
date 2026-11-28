@@ -410,13 +410,14 @@ uniform float uLift;
 out vec4 oColor;
 
 const int   STEPS    = 22;
-const float PENUMBRA = 0.09;
+const float PENUMBRA = 0.22; // change shadow softness here
 const vec3  SAND     = vec3(0.936, 0.912, 0.868);
 const vec3  STONE    = vec3(0.4, 0.39, 0.37);
 const vec3  MOSS     = vec3(0.37, 0.43, 0.20);
 const vec3  WOOD     = vec3(0.56, 0.41, 0.27);
-const vec3  SKY      = vec3(0.86, 0.88, 0.93);
-const vec3  SUN      = vec3(1.0, 0.965, 0.91);
+const vec3  SKY      = vec3(0.86, 0.90, 0.97);
+const vec3  SUN      = vec3(1.0, 0.955, 0.88);
+const vec3  BOUNCE   = vec3(0.075, 0.066, 0.054);
 ${RAKE}
 ${NOISE}
 
@@ -510,8 +511,8 @@ void main() {
   // LIGHT
   float flatLit = uSun.z;
   float lit = max(dot(n, uSun), 0.0) / flatLit;
-  lit = lit / (1.0 + 0.3 * max(lit - 1.0, 0.0));
-  vec3 col = alb * (SKY * 0.52 * (0.6 + 0.4 * n.z) * ao + SUN * 0.57 * lit * sh);
+  lit = lit / (1.0 + 0.45 * max(lit - 1.0, 0.0));
+  vec3 col = alb * (SKY * 0.6 * (0.6 + 0.4 * n.z) * ao + SUN * 0.49 * lit * sh + BOUNCE * (1.0 - min(lit, 1.0) * sh));
   vec3 hv = normalize(uSun + vec3(0.0, 0.0, 1.0));
   col += 0.035 * stone * pow(max(dot(n, hv), 0.0), 18.0) * sh;
 

@@ -20,7 +20,8 @@ const GOAL_TURN = 0.8;
 // CENTRE SPIRAL
 // the last lane winds in to the middle, one wrap per pitch
 export const SPIRAL_PITCH = 0.7;
-const LOOP_R = 0.95; // change centre circle round the goal stone here; keep over half a lane
+export const LOOP_R = 0.95; // change the ring round the centre stone here
+const LOOP_SNAP = 0.015;
 const SPIRAL_PULL = 2;
 const BEND_REACH = 0.6;
 const GROW = 0.12; // change lane overlap round the centre here
@@ -44,6 +45,7 @@ export type Path = {
   spiral: number;
   loop: number;
   loopLen: number;
+  loopA: number;
   gate: [number, number, number, number];
   pivots: number[];
 };
@@ -142,8 +144,8 @@ export function build(): Path {
     th = t;
     const want = Math.max(LOOP_R, r0 - (SPIRAL_PITCH * wound) / TAU);
     // LOOP CLOSE
-    // stop steering at the circle; the loop closes at the radius reached
-    if (want <= LOOP_R) break;
+    // steer until the spiral lies on the circle, then close it exactly
+    if (want <= LOOP_R && r - LOOP_R < LOOP_SNAP) break;
     if (spiral < 0 && r < R_CENTRE) spiral = xs.length;
     // STEER
     // clockwise tangent plus a pull toward the spiral radius at this angle
@@ -161,7 +163,7 @@ export function build(): Path {
   // one exact clockwise turn round the middle, so the rake can circle it
   const loopAt = xs.length - 1;
   const a0 = Math.atan2(y, x);
-  const lr = Math.hypot(x, y);
+  const lr = LOOP_R;
   const ln = Math.ceil((TAU * lr) / STEP);
   for (let i = 1; i <= ln; i++) {
     const a = a0 - (TAU * i) / ln;
@@ -184,6 +186,7 @@ export function build(): Path {
     spiral,
     loop: 0,
     loopLen: 0,
+    loopA: a0,
     gate,
     pivots,
   };

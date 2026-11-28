@@ -99,6 +99,9 @@ const float SMIN_K   = 0.9;
 const float RING_FIT = 1.36; // change ring start round the stones here
 const float RINGS    = 1.5;
 const float SEAM_CLEAR = 0.32;
+const float SEAM_END     = 0.3;
+const float SEAM_TAPER   = 0.5; // change line tip length here
+const float SEAM_STAGGER = 0.4;
 const float GAP_BLEND = 0.2; // change soft lane fade into bare sand here
 const float GAP_ZONE  = 0.9;
 ${RAKE}
@@ -298,8 +301,13 @@ void main() {
       near += coverage(mp + o * reach) + coverage(mp + o * reach * 0.5);
     }
     float open = 1.0 - smoothstep(0.0, 3.0, near);
-    float lines = smoothstep(R_CENTRE + 0.1, R_CENTRE + 0.5, r) * (1.0 - smoothstep(R_OUT - 0.5, R_OUT - 0.2, r));
-    h = BERM - 0.75 * G_GARDEN * groove(g.x / PITCH) * open * lines;
+    float lines = smoothstep(R_CENTRE + 0.1, R_CENTRE + 0.5, r);
+    // LINE ENDS
+    // rounded tips that lift out short of the garden, staggered per line
+    float end = R_OUT - SEAM_END + (hash(vec2(floor(g.x / PITCH), 3.7)) - 0.5) * SEAM_STAGGER - r;
+    float q = clamp(abs(fract(g.x / PITCH) - 0.5) / max(0.5 * sqrt(clamp(end / (0.5 * PITCH), 0.0, 1.0)), 1e-3), 0.0, 1.0);
+    float fade = smoothstep(0.0, SEAM_TAPER, end);
+    h = BERM - 0.75 * G_GARDEN * (0.5 + 0.5 * cos(3.14159 * q)) * fade * open * lines;
     if (r < R_CENTRE + GAP_ZONE) {
       h = mix(h, gap(h, nearby(mp), r), zone(r));
     }

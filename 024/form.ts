@@ -21,7 +21,7 @@ const CAP_R = 0.3;
 export const WEAVE_N = DOOR_N + FINE_N + BLADE_N;
 
 const BODY = { c: 0.69, top: 0.43, bot: 0.31, r: 0.6 };
-export const DOOR = { s: 0.785, ph: 1.32, r: 0.29, band: 0.15 };
+export const DOOR = { s: 0.82, ph: 1.32, r: 0.29, band: 0.15 };
 const Z_SQUASH = 0.95;
 const TAU = Math.PI * 2;
 
@@ -48,7 +48,7 @@ const lump = (s: number, ph: number) =>
 export const spineX = (s: number) => 0.05 * Math.sin(s * 3.2) - 0.02;
 // BOTTOM
 // the pole drops a little so the belly ends in a dome, not a shallow arc
-const DROP = 0.09; // change bottom roundness here
+const DROP = 0.0; // change bottom roundness here
 const dropAt = (s: number) => DROP * smoothstep(0.86, 1, s) ** 2;
 export const spineY = (s: number) => TOP_Y - HEIGHT * s - dropAt(s);
 
@@ -107,7 +107,7 @@ float gEdge = 0.0;
 // DOORWAY
 // ragged oval, taller than wide, fuller below
 float doorJit(float x) { return 1.0 + 0.02 * sin(x * 150.0 + 1.0); }
-float doorB(float below) { return DOOR_RAD * (below > 0.0 ? 1.06 : 0.96); }
+float doorB(float below) { return DOOR_RAD * (below > 0.0 ? 1.18 : 0.96); }
 const float DOOR_A = DOOR_RAD * 0.9;
 // DOOR PUSH
 // strands pushed out of the oval into an edge band; radial from an off-centre point

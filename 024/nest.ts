@@ -31,7 +31,7 @@ const PIVOT_Y = TOP_Y;
 // CLOCK
 // one cycle: the ring alone, the weaving, the finished nest held, then pulled apart
 const CYCLE_S = 84;
-const PHASE = { start: 0.035, built: 0.6, dry: 0.66, hold: 0.79, gone: 0.975 }; // change drying span here
+const PHASE = { start: 0.035, built: 0.6, dry: 0.68, hold: 0.79, gone: 0.975 }; // change drying span here
 const START_AT = 0.2;
 const REST_AT = 0.7;
 const AUTO_CYCLES = 2;
@@ -527,7 +527,10 @@ export class Nest {
     const c = this.k - Math.floor(this.k);
     this.build = this.phase(c);
     this.age = ((c - PHASE.start) / (PHASE.built - PHASE.start)) * AGE_PER_BUILD;
-    this.dry = Math.min(1, Math.max(0, (c - PHASE.built) / (PHASE.dry - PHASE.built)));
+    // DRY LATCH
+    // colour only: dried blades stay dry while unwoven, fresh green again from the bare ring
+    const dry = Math.min(1, Math.max(0, (c - PHASE.built) / (PHASE.dry - PHASE.built)));
+    this.dry = this.build <= 0 ? 0 : Math.max(this.dry, dry);
 
     // TURN
     const idle = auto ? IDLE_YAW * Math.sin(this.time * TAU * IDLE_YAW_HZ) : 0;

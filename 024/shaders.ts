@@ -214,8 +214,9 @@ void main() {
   float green = b < 0.0 ? 0.0 : 1.0 - clamp((uAge - b) / 1.5, 0.0, 1.0);
   green = clamp(green * mix(0.75, 1.25, aC.w), 0.0, 1.0);
   // DRYING
-  // after the weave, staggered per blade; a few keep some olive
-  float dry = sstep(0.0, 0.55, uDry - 0.45 * fract(aB.z * 37.0));
+  // after the weave, in build order from the neck down, staggered per blade
+  float dt = 0.65 * max(b, 0.0) + 0.12 * fract(aB.z * 37.0); // change gradient spread here
+  float dry = sstep(dt, dt + 0.23, uDry);
   green *= 1.0 - dry * (1.0 - 0.6 * fract(aB.z * 91.0) * fract(aB.z * 91.0));
   vK = vec4(aB.z, green, aC.w, aC.y);
   gl_Position = grow <= 0.0 ? vec4(0.0, 0.0, -2.0, 1.0) : uViewProj * w;

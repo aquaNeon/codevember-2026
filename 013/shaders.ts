@@ -18,7 +18,7 @@ out vec4 vSD;
 void main() {
   vSD = vec4(aVert.zw, aPivot);
   vec2 px = aVert.xy * uUnit + uCentre;
-  gl_Position = vec4(px / uRes * 2.0 - 1.0, abs(aVert.w) * 2.0 - 1.0, 1.0);
+  gl_Position = vec4(px / uRes * 2.0 - 1.0, abs(aVert.w) * 1.6 - 1.0, 1.0);
 }`;
 
 export const MAP_FS = `#version 300 es
@@ -99,6 +99,8 @@ const float SMIN_K   = 0.9;
 const float RING_FIT = 1.36; // change ring start round the stones here
 const float RINGS    = 1.5;
 const float SEAM_CLEAR = 0.32;
+const float GAP_BLEND = 0.2; // change soft lane fade into bare sand here
+const float GAP_ZONE  = 0.9;
 ${RAKE}
 ${NOISE}
 
@@ -133,6 +135,7 @@ float coverage(vec2 mp) {
 }
 
 float soft;
+float cover;
 vec4 readMap(vec2 mp) {
   vec2 b = floor(mp);
   vec2 fr = mp - b;
@@ -148,18 +151,63 @@ vec4 readMap(vec2 mp) {
       soft += w * float(t.a);
     }
   }
+  cover = acc.x;
   if (acc.x < 0.5) return vec4(0.0);
   acc.yzw /= acc.x;
   soft = soft / acc.x / 65535.0;
   return vec4(1.0, acc.y / ${f(S_ENCODE)} * uLen, acc.z / 65535.0, acc.w / 65535.0 * ${PIVOT_MAX});
 }
 
+// BARE
+// sand where no lane runs inside the centre
+float bare(float r) { return BERM * smoothstep(R_CENTRE - 0.6, R_CENTRE - 0.1, r); }
+
+float rimGate(float s) { return smoothstep(uSpiral + 1.0, uSpiral + 2.0, s); }
+
+// NEARBY
+// disc mean of coverage, softness and rim gate; hides half-res steps
+vec3 tap(vec2 mp) {
+  vec2 b = floor(mp);
+  vec2 fr = mp - b;
+  ivec2 i = ivec2(b);
+  vec3 acc = vec3(0.0);
+  for (int k = 0; k < 4; k++) {
+    ivec2 o = ivec2(k & 1, k >> 1);
+    uvec4 t = texelFetch(uMap, clamp(i + o, ivec2(0), mapSize - 1), 0);
+    float w = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y);
+    float sf = float(t.a) / 65535.0;
+    if (t.r > 0u) acc += w * vec3(1.0, sf, sf * rimGate(float(t.r - 1u) / ${f(S_ENCODE)} * uLen));
+  }
+  return acc;
+}
+
+vec3 nearby(vec2 mp) {
+  float reach = GAP_BLEND * uUnit * uMapScale;
+  vec3 acc = tap(mp);
+  for (int k = 0; k < 8; k++) {
+    float a = float(k) * 0.7854;
+    vec2 o = vec2(cos(a), sin(a));
+    acc += tap(mp + o * reach) + tap(mp + o * reach * 0.5);
+  }
+  return vec3(acc.x / 17.0, acc.yz / max(acc.x, 1e-3));
+}
+
+float zone(float r) { return 1.0 - smoothstep(R_CENTRE + GAP_ZONE - 0.3, R_CENTRE + GAP_ZONE, r); }
+
+float rim(float r) { return smoothstep(R_CENTRE - 0.32, R_CENTRE - 0.06, r); }
+
+// GAP
+// bare sand rising to wall height as lanes close in
+float gap(float base, vec3 nb, float r) {
+  return mix(base, mix(BERM * (1.0 - nb.y), BERM, rim(r) * nb.z), smoothstep(0.5, 1.0, nb.x));
+}
+
 float fresh(float s) { return texture(uFresh, vec2(s / uLen, 0.5)).r; }
 
-float lane(float s, float ad, float pivot, float fr, float sf) {
+float lane(float s, float ad, float pivot, float fr, float sf, vec3 nb) {
   // WALL NUB
-  // wall ends swell into a nub round the turn pivot; none on the spiral
-  float wall = max(smoothstep(0.64, 1.0, ad), 1.0 - smoothstep(0.04, 0.3, pivot)) * (1.0 - sf);
+  // round cap about the turn pivot, wall profile; none on the spiral
+  float wall = max(smoothstep(0.64, 1.0, ad), 1.0 - smoothstep(0.0, 0.18, pivot)) * (1.0 - nb.y);
   float span = mix(INNER, 1.0, sf);
   float g = groove((ad + span) / (2.0 * span) * TINES);
   g = mix(g, g * g * (1.6 - 0.6 * g), fr);
@@ -173,7 +221,7 @@ float lane(float s, float ad, float pivot, float fr, float sf) {
   // RIM
   // outer wrap rises into the centre rim, except at the lane entry
   float r = length(gFrag);
-  h = mix(h, BERM, smoothstep(R_CENTRE - 0.32, R_CENTRE - 0.06, r) * sf * smoothstep(uSpiral + 1.0, uSpiral + 2.0, s));
+  h = mix(h, BERM, rim(r) * nb.z);
   return mix(BERM, h, smoothstep(0.0, 0.45, s));
 }
 
@@ -228,11 +276,17 @@ void main() {
 
   if (m.x > 0.0) {
     fr = fresh(m.y);
-    h = lane(m.y, m.z, m.w, fr, soft);
+    // GAP EDGE
+    // round the centre, walls and rim follow the disc mean; lanes meet gaps
+    float zn = zone(r);
+    vec3 own = vec3(1.0, soft, soft * rimGate(m.y));
+    vec3 nb = zn > 0.0 && m.z > 0.4 ? mix(own, nearby(mp), zn) : own;
+    h = lane(m.y, m.z, m.w, fr, soft, nb);
+    h = mix(gap(r < R_CENTRE ? bare(r) : BERM, nb, r), h, smoothstep(0.5, 1.0, nb.x) * mix(1.0, smoothstep(0.5, 1.0, cover), zn));
   } else if (r < R_CENTRE) {
     // CENTRE
     // only the gaps the spiral leaves: plain sand that rises into the rim
-    h = BERM * smoothstep(R_CENTRE - 0.6, R_CENTRE - 0.1, r);
+    h = gap(bare(r), nearby(mp), r);
   } else if (r < R_OUT) {
     // SEAM
     // where the turns gather: straight raked lines, kept clear of the walls around them
@@ -246,6 +300,9 @@ void main() {
     float open = 1.0 - smoothstep(0.0, 3.0, near);
     float lines = smoothstep(R_CENTRE + 0.1, R_CENTRE + 0.5, r) * (1.0 - smoothstep(R_OUT - 0.5, R_OUT - 0.2, r));
     h = BERM - 0.75 * G_GARDEN * groove(g.x / PITCH) * open * lines;
+    if (r < R_CENTRE + GAP_ZONE) {
+      h = mix(h, gap(h, nearby(mp), r), zone(r));
+    }
   } else {
     // GARDEN
     float rise = 1.0 - smoothstep(0.0, 0.32, field);

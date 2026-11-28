@@ -18,9 +18,9 @@ export const BLADE_N = 150;
 export const LIP_N = 90; // change doorway lip strands here
 export const WEAVE_N = DOOR_N + FINE_N + BLADE_N;
 
-const BODY = { c: 0.69, top: 0.43, bot: 0.31, r: 0.6 };
+const BODY = { c: 0.69, top: 0.43, bot: 0.31, r: 0.625, up: 0.75, down: 0.42 }; // change fullness here
 export const DOOR = { s: 0.785, ph: 1.32, r: 0.29, band: 0.15 };
-const Z_SQUASH = 0.95;
+const Z_SQUASH = 0.99;
 const TAU = Math.PI * 2;
 
 const smoothstep = (a: number, b: number, x: number) => {
@@ -35,7 +35,7 @@ const smax = (a: number, b: number, k: number) => {
 export function radius(s: number) {
   const q = (s - BODY.c) / (s < BODY.c ? BODY.top : BODY.bot);
   const k = Math.max(0, 1 - q * q);
-  const body = BODY.r * Math.pow(k, s < BODY.c ? 0.85 : 0.5);
+  const body = BODY.r * Math.pow(k, s < BODY.c ? BODY.up : BODY.down);
   const neck = 0.034 + 0.05 * smoothstep(0.04, 0.3, s);
   return Math.max(0.03, smax(body, neck, 0.08));
 }
@@ -74,7 +74,7 @@ float radiusAt(float s) {
   bool up = s < ${f(BODY.c)};
   float q = (s - ${f(BODY.c)}) / (up ? ${f(BODY.top)} : ${f(BODY.bot)});
   float k = max(0.0, 1.0 - q * q);
-  float body = ${f(BODY.r)} * pow(k, up ? 0.85 : 0.5);
+  float body = ${f(BODY.r)} * pow(k, up ? ${f(BODY.up)} : ${f(BODY.down)});
   float neck = 0.034 + 0.05 * sstep(0.04, 0.3, s);
   return max(0.03, smax(body, neck, 0.08));
 }

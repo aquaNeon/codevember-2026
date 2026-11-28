@@ -6,7 +6,8 @@ import { mulberry } from "./math";
 export const STRIDE = 16;
 export const TOP_Y = 1.16;
 export const HEIGHT = 2.36;
-export const WIN = 0.03;
+export const WIN = 0.06; // change growth window here
+export const TIGHT = 1.5;
 export const SEG = 40;
 export const FINE_SEG = 18;
 export const NECK_N = 110;
@@ -223,7 +224,7 @@ export class Form {
     }
 
     // DOORWAY
-    // short runs along the edge, thicker and ragged, many ends loose
+    // short runs along the edge, thicker and ragged, a few ends loose
     for (let i = 0; i < DOOR_N; i++) {
       const s = base();
       s.type = TYPE.door;
@@ -231,7 +232,7 @@ export class Form {
       s.ds = 1 + Math.pow(rnd(), 1.5) * 0.45;
       s.dph = range(0.5, 1.05) * Math.PI * (rnd() < 0.5 ? -1 : 1);
       s.width = range(0.006, 0.014);
-      s.flags = FLAG.fine | (rnd() < 0.6 ? FLAG.loose : 0) | (rnd() < 0.45 ? FLAG.start : 0);
+      s.flags = FLAG.fine | (rnd() < 0.18 ? FLAG.loose : 0) | (rnd() < 0.12 ? FLAG.start : 0);
       const j = rnd();
       s.layer = j * 0.2;
       s.key = 0.92 + 0.08 * j;
@@ -270,6 +271,7 @@ export class Form {
       const broad = i % Math.round(n / BLADE_N) === 0;
       const s0 = Math.min(0.99, pickS((i + rnd()) / n));
       const r = radius(s0);
+      const bare = 1 - 0.85 * smoothstep(0.74, 0.92, s0);
       const warp = rnd() < 0.4;
       const len = broad ? range(0.9, 1.8) : range(0.5, 1.5);
       s.s0 = s0;
@@ -284,9 +286,13 @@ export class Form {
           ? range(0.06, 0.16) * (rnd() < 0.5 ? -1 : 1)
           : range(-0.1, 0.1);
       s.width = broad ? range(0.022, 0.04) : range(0.005, 0.012);
+      // BELLY ENDS
+      // ends under the doorway stay tucked so the belly reads smooth
       s.flags = broad
-        ? FLAG.fray | (rnd() < 0.2 ? FLAG.loop : 0) | (rnd() < 0.15 ? FLAG.loose : 0)
-        : FLAG.fine | (rnd() < 0.22 ? FLAG.loose : 0) | (rnd() < 0.1 ? FLAG.start : 0);
+        ? FLAG.fray | (rnd() < 0.2 ? FLAG.loop : 0) | (rnd() < 0.15 * bare ? FLAG.loose : 0)
+        : FLAG.fine |
+          (rnd() < 0.22 * bare ? FLAG.loose : 0) |
+          (rnd() < 0.1 * bare ? FLAG.start : 0);
       s.twist = broad && rnd() < 0.3 ? range(0.15, 0.85) : 0;
       // SHOULDER, CHAMBER, BELLY
       // down from the neck, closing round toward where the doorway is left open
@@ -314,7 +320,7 @@ export class Form {
       if (s.type === TYPE.door) s.depth = -0.016 + range(-0.004, 0.03) * 0.4;
     });
     weave.sort((a, b) => a.key - b.key);
-    const span = 1 - WIN;
+    const span = 1 - WIN * TIGHT;
     weave.forEach((s, rank) => {
       s.b = (rank / (weave.length - 1)) * span;
     });

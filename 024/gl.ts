@@ -59,4 +59,10 @@ export const raf = (fn: (now: number) => void) =>
 export const unraf = (id: number) =>
   typeof cancelAnimationFrame === "function" ? cancelAnimationFrame(id) : clearTimeout(id);
 
-export type Opts = { reducedMotion: boolean; forceGl: boolean; hold: boolean; at: number };
+export type Opts = {
+  reducedMotion: boolean;
+  forceGl: boolean;
+  hold: boolean;
+  hq: boolean;
+  at: number;
+};

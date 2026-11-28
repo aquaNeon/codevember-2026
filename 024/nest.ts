@@ -31,7 +31,7 @@ const PIVOT_Y = TOP_Y;
 // CLOCK
 // one cycle: the ring alone, the weaving, the finished nest held, then pulled apart
 const CYCLE_S = 84;
-const PHASE = { start: 0.035, built: 0.6, hold: 0.79, gone: 0.975 };
+const PHASE = { start: 0.035, built: 0.6, dry: 0.66, hold: 0.79, gone: 0.975 }; // change drying span here
 const START_AT = 0.2;
 const REST_AT = 0.7;
 const AUTO_CYCLES = 2;
@@ -52,9 +52,17 @@ const AIR_TAU_S = 1.1;
 const AIR_MAX = 0.9;
 const SWAY_PER_AIR = 0.06;
 
+// QUALITY
+// steps down only after two windows of mostly slow frames, past a warm-up
 const SLOW_MS = 26;
+const WARM_FRAMES = 60;
+const WINDOW_FRAMES = 90;
+const SLOW_SHARE = 0.7;
+const STRIKES = 2;
 const MIN_SCALE = 0.6;
 const MIN_LOD = 0.5;
+const SAMPLES = 4;
+const SAMPLES_DPR2 = 2; // change msaa at dpr 2 here
 const HUD_MS = 125;
 const CM_PER_UNIT = 7.5;
 
@@ -97,7 +105,8 @@ export class Nest {
   private msFbo: WebGLFramebuffer | null = null;
   private msColor: WebGLRenderbuffer | null = null;
   private msDepth: WebGLRenderbuffer | null = null;
-  private samples = 4;
+  private samples = SAMPLES;
+  private hq: boolean;
   private flat: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null = null;
 
   // CLOCK
@@ -108,6 +117,7 @@ export class Nest {
   private steered = false;
   private build = 0;
   private age = 0;
+  private dry = 0;
   private time = 0;
 
   // TURN, SWAY, AIR
@@ -175,6 +185,8 @@ export class Nest {
   private scale = 1;
   private frames = 0;
   private slow = 0;
+  private warm = 0;
+  private strikes = 0;
   private hudAt = 0;
   private hud: Hud = { blades: 0, metres: 0, stage: "Ring", resting: false };
 
@@ -184,6 +196,7 @@ export class Nest {
   ) {
     this.reduced = opts.reducedMotion;
     this.hold = opts.hold;
+    this.hq = opts.hq;
     const at = opts.at >= 0 ? opts.at : this.reduced ? REST_AT : START_AT;
     this.k = at;
     this.kGoal = at;
@@ -362,12 +375,14 @@ export class Nest {
     this.cssH = Math.max(1, h);
     this.dpr = dpr;
     this.sized = false;
+    this.warm = 0;
     this.wake();
   }
 
   visibility(v: boolean) {
     this.visible = v;
     this.last = 0;
+    this.warm = 0;
     this.wake();
   }
 
@@ -428,16 +443,17 @@ export class Nest {
   }
 
   // SCRUB
-  // clamped between bare ring and finished nest; mid-unravel, any scroll weaves back
+  // forward stops at built and the clock dries it; reduced motion scrolls the drying too
   private scrub(px: number) {
     if (this.hold) return;
     const base = Math.floor(this.kGoal);
-    const top = base + REST_AT;
-    const k = this.kGoal >= base + PHASE.hold ? top : this.kGoal + px * SCRUB_PER_PX;
-    this.kGoal = Math.max(base, Math.min(top, k));
+    const rest = base + REST_AT;
+    const top = Math.max(this.kGoal, base + (this.reduced ? REST_AT : PHASE.built));
+    const k = this.kGoal >= base + PHASE.hold ? rest : this.kGoal + px * SCRUB_PER_PX;
+    this.kGoal = Math.max(base, Math.min(px > 0 ? top : rest, k));
     this.steered = true;
     this.cycles = 0;
-    this.resting = this.kGoal >= top;
+    this.resting = this.kGoal >= rest;
     this.wake();
   }
 
@@ -511,6 +527,7 @@ export class Nest {
     const c = this.k - Math.floor(this.k);
     this.build = this.phase(c);
     this.age = ((c - PHASE.start) / (PHASE.built - PHASE.start)) * AGE_PER_BUILD;
+    this.dry = Math.min(1, Math.max(0, (c - PHASE.built) / (PHASE.dry - PHASE.built)));
 
     // TURN
     const idle = auto ? IDLE_YAW * Math.sin(this.time * TAU * IDLE_YAW_HZ) : 0;
@@ -560,21 +577,27 @@ export class Nest {
   }
 
   // QUALITY
-  // a run of slow frames thins the strands, then lowers the resolution
+  // sustained slow frames thin the strands, then lower the resolution; ?hq pins full
   private adapt(ms: number) {
-    if (ms <= 0 || ms > 200) return;
+    if (this.hq || ms <= 0 || ms > 200) return;
+    if (this.warm < WARM_FRAMES) {
+      this.warm++;
+      return;
+    }
     this.frames++;
     if (ms > SLOW_MS) this.slow++;
-    if (this.frames < 40) return;
-    if (this.slow > 24) {
-      if (this.lod > MIN_LOD) this.lod = Math.max(MIN_LOD, this.lod * 0.85);
-      else if (this.scale > MIN_SCALE) {
-        this.scale = Math.max(MIN_SCALE, this.scale * 0.85);
-        this.sized = false;
-      }
-    }
+    if (this.frames < WINDOW_FRAMES) return;
+    this.strikes = this.slow > WINDOW_FRAMES * SLOW_SHARE ? this.strikes + 1 : 0;
     this.frames = 0;
     this.slow = 0;
+    if (this.strikes < STRIKES) return;
+    this.strikes = 0;
+    this.warm = 0;
+    if (this.lod > MIN_LOD) this.lod = Math.max(MIN_LOD, this.lod * 0.85);
+    else if (this.scale > MIN_SCALE) {
+      this.scale = Math.max(MIN_SCALE, this.scale * 0.85);
+      this.sized = false;
+    }
   }
 
   // HUD
@@ -584,6 +607,7 @@ export class Nest {
     const blades = f.fixed + n;
     const metres = Math.round(((f.fixedLen + f.lengthTo[n]) * CM_PER_UNIT) / 10) / 10;
     const c = this.k - Math.floor(this.k);
+    const resting = this.resting || (this.build >= 1 && c < PHASE.hold);
     let stage: string = STAGES[0];
     if (c >= PHASE.hold) stage = this.build > 0.02 ? "Unweaving" : STAGES[6];
     else if (this.build >= 1) stage = STAGES[5];
@@ -592,17 +616,12 @@ export class Nest {
     else if (this.build > f.marks[0]) stage = STAGES[2];
     else if (this.build > 0.004) stage = STAGES[1];
     const h = this.hud;
-    if (
-      h.blades === blades &&
-      h.metres === metres &&
-      h.stage === stage &&
-      h.resting === this.resting
-    )
+    if (h.blades === blades && h.metres === metres && h.stage === stage && h.resting === resting)
       return false;
     h.blades = blades;
     h.metres = metres;
     h.stage = stage;
-    h.resting = this.resting;
+    h.resting = resting;
     return true;
   }
 
@@ -661,7 +680,7 @@ export class Nest {
     this.canvas.width = w;
     this.canvas.height = h;
     const max = gl.getParameter(gl.MAX_SAMPLES) as number;
-    this.samples = Math.min(max, dpr > 1.5 ? 2 : 4);
+    this.samples = Math.min(max, dpr > 1.5 && !this.hq ? SAMPLES_DPR2 : SAMPLES);
     if (this.msColor) gl.deleteRenderbuffer(this.msColor);
     if (this.msDepth) gl.deleteRenderbuffer(this.msDepth);
     if (this.msFbo) gl.deleteFramebuffer(this.msFbo);
@@ -712,6 +731,7 @@ export class Nest {
     gl.uniformMatrix4fv(p.u.uModel, false, this.model);
     gl.uniform1f(p.u.uBuild, this.build);
     gl.uniform1f(p.u.uAge, this.age);
+    gl.uniform1f(p.u.uDry, this.dry);
     gl.uniform1f(p.u.uWin, WIN);
     gl.uniform4fv(p.u.uWind, this.wind);
     gl.bindVertexArray(this.coarseVao);

@@ -1,4 +1,4 @@
-import { SEG, SHAPE_GLSL } from "./form";
+import { SEG, SHAPE_GLSL, TIGHT } from "./form";
 
 const HEAD = `#version 300 es
 precision highp float;
@@ -62,7 +62,7 @@ vec3 tone(vec3 c) {
 `;
 
 // BLADES
-// one ribbon per blade along its surface path; grows to uBuild, slack, then pulls tight
+// one ribbon per blade along its surface path; eases in to uBuild, then settles tight
 export const BLADE_VS = (defs: string) => `${HEAD}${defs}
 layout(location = 0) in vec2 aMesh;
 layout(location = 1) in vec4 aA;
@@ -75,6 +75,7 @@ uniform mat4  uModel;
 uniform float uBuild;
 uniform float uAge;
 uniform float uWin;
+uniform float uDry;
 uniform vec4  uWind;
 
 out vec3 vPos;
@@ -101,9 +102,7 @@ vec2 pathAt(float u) {
     return doorRing(k, aA.x + aA.w * u);
   }
   float s = aA.x + aA.z * u + aD.x * sin(u * aD.y * 6.2832 + aB.z * 6.2832);
-  vec2 sp = vec2(s, aA.y + aA.w * u);
-  bool stray = fract(aB.z * 53.0) < 0.025 && (int(aC.y + 0.5) & 8) != 0;
-  return stray ? sp : door(sp, gHor, gDoor);
+  return door(vec2(s, aA.y + aA.w * u), gHor, gDoor);
 }
 
 float offAt(float u, vec2 sp) {
@@ -115,9 +114,9 @@ float offAt(float u, vec2 sp) {
   float off = aB.x + gSide * 0.005 * g;
   off -= 0.05 * gEdge * gEdge;
   float slack = 1.0 - gTight;
-  off += slack * 0.025 * sin(3.14159 * clamp(u / max(gH, 0.01), 0.0, 1.0));
-  float head = sstep(gH - 0.22, gH, u) * slack;
-  off += head * 0.08;
+  off += slack * 0.008 * sin(3.14159 * clamp(u / max(gH, 0.01), 0.0, 1.0));
+  float head = sstep(gH - 0.12, gH, u) * slack;
+  off += head * 0.02; // change lift of the growing tip here
   gFlex = head;
   return max(off, -0.5 * r);
 }
@@ -132,8 +131,8 @@ vec3 looseAt(float u, vec3 ns) {
   gFlex = max(gFlex, e);
   vec3 side = cross(ns, vec3(0.0, 1.0, 0.0));
   side = side / max(length(side), 1e-3);
-  float len = 0.03 + 0.1 * fract(aB.z * 13.0);
-  vec3 dir = ns * 0.4 + side * (fract(aB.z * 7.0) - 0.5) * 1.6 - vec3(0.0, 0.3, 0.0);
+  float len = 0.025 + 0.07 * fract(aB.z * 13.0);
+  vec3 dir = ns * 0.25 + side * (fract(aB.z * 7.0) - 0.5) * 1.6 - vec3(0.0, 0.15, 0.0);
   return dir * e * len;
 }
 
@@ -153,9 +152,11 @@ vec3 near(float u, vec3 ns) {
 
 void main() {
   float b = aC.x;
+  // GROWTH
+  // tightening overlaps the growth so nothing snaps
   float grow = b < 0.0 ? 1.0 : clamp((uBuild - b) / uWin, 0.0, 1.0);
   gH = grow * grow * (3.0 - 2.0 * grow);
-  gTight = b < 0.0 ? 1.0 : sstep(b + uWin * 0.8, b + uWin * 1.7, uBuild);
+  gTight = b < 0.0 ? 1.0 : sstep(b + uWin * 0.5, b + uWin * ${TIGHT.toFixed(2)}, uBuild);
   gSide = aB.w > 0.5 ? 1.0 : sign(aA.w * 4.0 + aA.z + 1e-4);
   gHor = abs(aA.w) * DOOR_RR > abs(aA.z) * DOOR_SPD;
   gDoor = gHor
@@ -165,7 +166,9 @@ void main() {
   float m = aMesh.x;
   bool loops = (fl & 1) != 0;
   float uu = loops ? (m < 0.78 ? m / 0.78 * 0.86 : 0.86 + (m - 0.78) / 0.22 * 0.14) : m;
-  float u = uu * gH;
+  // FIXED VERTICES
+  // vertices keep their place on the path and pile at the tip, so a growing strand never swims
+  float u = min(uu, gH);
 
   vec3 ns;
   float du = 0.006;
@@ -210,6 +213,10 @@ void main() {
   vOver = over;
   float green = b < 0.0 ? 0.0 : 1.0 - clamp((uAge - b) / 1.5, 0.0, 1.0);
   green = clamp(green * mix(0.75, 1.25, aC.w), 0.0, 1.0);
+  // DRYING
+  // after the weave, staggered per blade; a few keep some olive
+  float dry = sstep(0.0, 0.55, uDry - 0.45 * fract(aB.z * 37.0));
+  green *= 1.0 - dry * (1.0 - 0.6 * fract(aB.z * 91.0) * fract(aB.z * 91.0));
   vK = vec4(aB.z, green, aC.w, aC.y);
   gl_Position = grow <= 0.0 ? vec4(0.0, 0.0, -2.0, 1.0) : uViewProj * w;
 }`;

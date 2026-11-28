@@ -102,6 +102,9 @@ const float DOOR_RAD = ${f(DOOR.r)};
 const float DOOR_M   = ${f(DOOR.band)};
 const float DOOR_SPD = ${f(DOOR_SPD)};
 const float DOOR_RR  = ${f(DOOR_R)};
+// DOOR RADIUS
+// local girth, so the oval stays round where the belly narrows instead of pinching to a V
+float doorR(float s) { return max(radiusAt(clamp(s, 0.0, 0.995)), DOOR_RR * 0.6); }
 float wrapPi(float a) { return a - 6.28318 * floor((a + 3.14159) / 6.28318); }
 float gEdge = 0.0;
 // DOORWAY
@@ -113,7 +116,7 @@ const float DOOR_A = DOOR_RAD * 0.9;
 // strands pushed out of the oval into an edge band; radial from an off-centre point
 vec2 door(vec2 sp, bool hor, float side) {
   gEdge = 0.0;
-  float dx = wrapPi(sp.y - DOOR_PH) * DOOR_RR;
+  float dx = wrapPi(sp.y - DOOR_PH) * doorR(sp.x);
   float dy = (sp.x - DOOR_S) * DOOR_SPD;
   if (hor) {
     float w = sstep(DOOR_A + 0.05, DOOR_A, abs(dx));
@@ -141,13 +144,15 @@ vec2 door(vec2 sp, bool hor, float side) {
   float Ln = te + L / (te + m) * m;
   gEdge = 1.0 - (Ln - te) / m;
   vec2 nn = cs + u * Ln;
-  return vec2(DOOR_S + nn.y * doorB(nn.y) / DOOR_SPD, DOOR_PH + nn.x * DOOR_A / DOOR_RR);
+  float ns = DOOR_S + nn.y * doorB(nn.y) / DOOR_SPD;
+  return vec2(ns, DOOR_PH + nn.x * DOOR_A / doorR(ns));
 }
 vec2 doorRing(float k, float a) {
   float dx = DOOR_A * cos(a) * k;
   float dy = doorB(sin(a)) * sin(a) * k;
   gEdge = clamp(1.0 - (k - 1.0) * 4.0, 0.0, 1.0);
-  return vec2(DOOR_S + dy / DOOR_SPD, DOOR_PH + dx / DOOR_RR);
+  float ns = DOOR_S + dy / DOOR_SPD;
+  return vec2(ns, DOOR_PH + dx / doorR(ns));
 }
 `;
 

@@ -96,6 +96,7 @@ const float G_REST   = 0.006;
 const float G_FRESH  = 0.040;
 const float G_GARDEN = 0.024;
 const float SMIN_K   = 0.9;
+const float RING_FIT = 1.36; // change ring start round the stones here
 const float RINGS    = 1.5;
 const float SEAM_CLEAR = 0.32;
 ${RAKE}
@@ -190,6 +191,9 @@ void main() {
   // ISLANDS
   // ripples follow the distance to everything that sits in the sand
   float field = smin(r - R_OUT, segDist(g, uGate.xy, uGate.zw) - 0.5, 0.5);
+  // RAKE FIELD
+  // smooth ellipse per stone, so the rings stay true while the moss edge stays ragged
+  float rakeField = field;
   float stoneH = -1.0;
   float stone = 0.0;
   float moss = 0.0;
@@ -219,6 +223,7 @@ void main() {
     moss = max(moss, mm * step(0.96, x));
     if (mm > 0.0) mossH = max(mossH, mh);
     field = smin(field, (rho - mOuter) * sh.x - 0.08, SMIN_K);
+    rakeField = smin(rakeField, (rho - st.z * RING_FIT) * sh.x - 0.08, SMIN_K);
   }
 
   if (m.x > 0.0) {
@@ -247,7 +252,7 @@ void main() {
     // RINGS
     // a few around each island, then plain sand so the type stays clear
     float rings = smoothstep(0.18, 0.4, field) * (1.0 - smoothstep(RINGS - 0.6, RINGS, field));
-    h = BERM * rise - G_GARDEN * groove(field / PITCH) * rings;
+    h = BERM * rise - G_GARDEN * groove(rakeField / PITCH) * rings;
   }
   h += grain;
   h = max(h, mossH);

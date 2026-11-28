@@ -95,6 +95,7 @@ const float PITCH    = 0.175;
 const float G_REST   = 0.006;
 const float G_FRESH  = 0.040;
 const float G_GARDEN = 0.024;
+const float FRESH_IN = 1.4; // change fresh groove lead-in here
 const float SMIN_K   = 0.9;
 const float RING_FIT = 1.36; // change ring start round the stones here
 const float RINGS    = 1.5;
@@ -211,8 +212,13 @@ float lane(float s, float ad, float pivot, float fr, float sf, vec3 nb) {
   // WALL NUB
   // round cap about the turn pivot, wall profile; none on the spiral
   float wall = max(smoothstep(0.64, 1.0, ad), 1.0 - smoothstep(0.0, 0.18, pivot)) * (1.0 - nb.y);
+  // LANE START
+  // fresh tines narrow, deepen and sharpen in after the rest fade
+  float lead = smoothstep(0.1, FRESH_IN, s);
+  float tine = 0.5 * mix(1.0, sqrt(lead), fr);
+  fr *= lead;
   float span = mix(INNER, 1.0, sf);
-  float g = groove((ad + span) / (2.0 * span) * TINES);
+  float g = 0.5 + 0.5 * cos(3.14159 * clamp(abs(fract((ad + span) / (2.0 * span) * TINES) - 0.5) / max(tine, 1e-3), 0.0, 1.0));
   g = mix(g, g * g * (1.6 - 0.6 * g), fr);
   // PIVOT
   // tines that would pivot in place at tight turns leave smooth sand

@@ -54,6 +54,7 @@ if (root && !root.hasAttribute("data-cv-mounted")) {
           reducedMotion: reduced,
           forceGl: params.has("gl"),
           hold: import.meta.env.DEV && params.has("hold"),
+          hq: params.has("hq"),
           at: at === null ? -1 : Number(at) || 0,
         },
       );

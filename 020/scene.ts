@@ -40,7 +40,7 @@ export const REST_SHARE = 0.5;
 
 // BACKDROP
 // srgb hex; ?bg=0..2 picks one, the first is the default
-export const BACKDROPS = ["#6f5946", "#95877a", "#79624e"];
+export const BACKDROPS = ["#6c5b4c", "#95877a", "#79624e"];
 
 // TURN
 // drag yaws the cluster, with a little pitch

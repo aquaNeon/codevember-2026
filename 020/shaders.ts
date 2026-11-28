@@ -711,7 +711,7 @@ void main() {
   vec3 tv = uTorchW.xyz - W;
   float r2 = dot(tv.xy, tv.xy) / 0.16;
   float glowB = 1.0 / (1.0 + r2 * (1.0 + 0.4 * r2));
-  torchWall += TORCH_C * uTorchW.w * behind * 0.9 * glowB * (1.0 - castBy(W, normalize(tv), 0.06, uTorchW.z) * 0.6);
+  torchWall += TORCH_C * uTorchW.w * behind * 1.7 * glowB * (1.0 - castBy(W, normalize(tv), 0.06, uTorchW.z) * 0.6);
   vec3 col = uBg * (1.0 + plaster) * (WALL_FILL + keyWall + torchWall);
 
   float under = 0.0;

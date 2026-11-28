@@ -15,7 +15,7 @@ const LEFT_B = BOTTOM - 0.68;
 const RIGHT_A = BOTTOM + 0.4;
 const RIGHT_B = BOTTOM + 0.7;
 const GATE_OUT = 2.3;
-const GATE_LEAD = 1; // change lane start beyond the gate stones here
+const GATE_LEAD = 0.45; // change lane start beyond the gate stones here
 const GOAL_TURN = 0.8;
 // CENTRE SPIRAL
 // the last lane winds in to the middle, one wrap per pitch
@@ -107,7 +107,7 @@ export function build(): Path {
   const qy = 8 * ey + ex * 1.5;
   const gate: Path["gate"] = [qx + ex * GATE_OUT, qy + ey * GATE_OUT, qx, qy];
   // LEAD
-  // the lane starts where the rings round the gate stones begin
+  // the lane starts between the gate stones, a smooth band short of their rings
   push(gate[0] + ex * GATE_LEAD, gate[1] + ey * GATE_LEAD, 0);
   line(gate[0] + ex * GATE_LEAD, gate[1] + ey * GATE_LEAD, qx, qy, 0);
   turn(LEFT_A, 1, 8, 1.5, Math.PI / 2, Math.PI, 3);

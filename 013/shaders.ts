@@ -97,6 +97,7 @@ const float G_REST   = 0.006;
 const float G_FRESH  = 0.040;
 const float G_GARDEN = 0.024;
 const float FRESH_IN = 1.4; // change fresh groove lead-in here
+const float LANE_IN  = 0.7; // change lane taper at the gate here
 const float SMIN_K   = 0.9;
 const float RING_FIT = 1.36; // change ring start round the stones here
 const float RINGS    = 1.5;
@@ -242,7 +243,7 @@ float lane(float s, float ad, float pivot, float fr, float sf, vec3 nb) {
   // outer wrap rises into the centre rim, except at the lane entry
   float r = length(gFrag);
   h = mix(h, BERM, rim(r) * nb.z);
-  return mix(BERM, h, smoothstep(0.0, 0.45, s));
+  return mix(BERM, h, smoothstep(0.0, LANE_IN, s));
 }
 
 // RING

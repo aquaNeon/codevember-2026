@@ -16,6 +16,8 @@ export const DOOR_N = 150;
 export const FINE_N = 3300;
 export const BLADE_N = 150;
 export const LIP_N = 90; // change doorway lip strands here
+export const CAP_N = 70; // change bottom cap strands here
+const CAP_R = 0.3;
 export const WEAVE_N = DOOR_N + FINE_N + BLADE_N;
 
 const BODY = { c: 0.69, top: 0.43, bot: 0.31, r: 0.6 };
@@ -36,18 +38,22 @@ export function radius(s: number) {
   const q = (s - BODY.c) / (s < BODY.c ? BODY.top : BODY.bot);
   const k = Math.max(0, 1 - q * q);
   const body = BODY.r * Math.pow(k, s < BODY.c ? 0.85 : 0.5);
-  const neck = 0.034 + 0.05 * smoothstep(0.04, 0.3, s);
-  return Math.max(0.03, smax(body, neck, 0.08));
+  const neck = (0.034 + 0.05 * smoothstep(0.04, 0.3, s)) * (1 - smoothstep(0.9, 1, s));
+  return Math.max(0.03 * (1 - smoothstep(0.9, 1, s)), smax(body, neck, 0.08));
 }
 
 const lump = (s: number, ph: number) =>
   1 + 0.04 * Math.sin(3 * ph + 7 * s) + 0.03 * Math.sin(5 * ph - 11 * s + 1);
 
 export const spineX = (s: number) => 0.05 * Math.sin(s * 3.2) - 0.02;
-export const spineY = (s: number) => TOP_Y - HEIGHT * s;
+// BOTTOM
+// the pole drops a little so the belly ends in a dome, not a shallow arc
+const DROP = 0.09; // change bottom roundness here
+const dropAt = (s: number) => DROP * smoothstep(0.86, 1, s) ** 2;
+export const spineY = (s: number) => TOP_Y - HEIGHT * s - dropAt(s);
 
 export function surf(s: number, ph: number, o: Float32Array) {
-  s = Math.min(0.995, Math.max(0, s));
+  s = Math.min(0.9995, Math.max(0, s));
   const r = radius(s) * lump(s, ph);
   o[0] = spineX(s) + r * Math.cos(ph);
   o[1] = spineY(s);
@@ -75,13 +81,20 @@ float radiusAt(float s) {
   float q = (s - ${f(BODY.c)}) / (up ? ${f(BODY.top)} : ${f(BODY.bot)});
   float k = max(0.0, 1.0 - q * q);
   float body = ${f(BODY.r)} * pow(k, up ? 0.85 : 0.5);
-  float neck = 0.034 + 0.05 * sstep(0.04, 0.3, s);
-  return max(0.03, smax(body, neck, 0.08));
+  // POLE
+  // neck floor fades out below so the belly closes to a point
+  float neck = (0.034 + 0.05 * sstep(0.04, 0.3, s)) * (1.0 - sstep(0.9, 1.0, s));
+  return max(0.03 * (1.0 - sstep(0.9, 1.0, s)), smax(body, neck, 0.08));
 }
+const float BODY_C = ${f(BODY.c)};
+const float BODY_BOT = ${f(BODY.bot)};
+const float BODY_R = ${f(BODY.r)};
 vec3 surf(float s, float ph) {
-  s = clamp(s, 0.0, 0.995);
+  s = clamp(s, 0.0, 0.9995);
   float r = radiusAt(s) * (1.0 + 0.04 * sin(3.0 * ph + 7.0 * s) + 0.03 * sin(5.0 * ph - 11.0 * s + 1.0));
-  return vec3(0.05 * sin(s * 3.2) - 0.02 + r * cos(ph), ${f(TOP_Y)} - ${f(HEIGHT)} * s, r * ${f(Z_SQUASH)} * sin(ph));
+  float dr = sstep(0.86, 1.0, s);
+  float y = ${f(TOP_Y)} - ${f(HEIGHT)} * s - ${f(DROP)} * dr * dr;
+  return vec3(0.05 * sin(s * 3.2) - 0.02 + r * cos(ph), y, r * ${f(Z_SQUASH)} * sin(ph));
 }
 const float DOOR_S   = ${f(DOOR.s)};
 const float DOOR_PH  = ${f(DOOR.ph)};
@@ -138,7 +151,7 @@ vec2 doorRing(float k, float a) {
 }
 `;
 
-export const TYPE = { wrap: 0, door: 2 } as const;
+export const TYPE = { wrap: 0, door: 2, cap: 3 } as const;
 export const FLAG = { loop: 1, loose: 2, fray: 4, fine: 8, start: 16 } as const;
 
 // STRAND
@@ -348,6 +361,31 @@ export class Form {
         seed: lip(),
       });
     }
+    // CAP
+    // chords across the bottom pole; s0 angle, ph0 offset, ds half-length
+    const cap = mulberry(2426);
+    const cr = (a: number, b: number) => a + (b - a) * cap();
+    for (let i = 0; i < CAP_N; i++) {
+      const o = cr(0.02, CAP_R * 0.85) * (cap() < 0.5 ? -1 : 1);
+      weave.push({
+        s0: cap() * TAU,
+        ph0: o,
+        ds: Math.sqrt(CAP_R * CAP_R - o * o) * cr(0.75, 1),
+        dph: 0,
+        depth: cr(-0.012, 0.004),
+        width: cr(0.006, 0.014),
+        type: TYPE.cap,
+        b: 0,
+        flags: FLAG.fine,
+        twist: 0,
+        hue: cap(),
+        mAmp: cr(0.002, 0.008),
+        mFreq: cr(1, 2.5),
+        key: cr(0.86, 0.9),
+        layer: 0,
+        seed: cap(),
+      });
+    }
     weave.sort((a, b) => a.key - b.key);
     const span = 1 - WIN * TIGHT;
     weave.forEach((s, rank) => {
@@ -413,6 +451,7 @@ export class Form {
 
   private length(s: Strand, p: Float32Array, q: Float32Array) {
     if (s.type === TYPE.door) return s.ds * DOOR.r * Math.abs(s.dph);
+    if (s.type === TYPE.cap) return s.ds * 2;
     let l = 0;
     this.at(s, 0, p);
     for (let k = 1; k <= 24; k++) {

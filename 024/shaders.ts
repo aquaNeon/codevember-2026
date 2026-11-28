@@ -97,6 +97,17 @@ bool gHor;
 float gDoor;
 
 vec2 pathAt(float u) {
+  if (aB.w > 2.5) {
+    // CAP
+    // chord in the plane under the pole, lifted onto the belly by inverting its radius
+    vec2 dir = vec2(cos(aA.x), sin(aA.x));
+    vec2 side = vec2(-dir.y, dir.x);
+    float w = aA.y + aD.x * sin(u * aD.y * 6.2832 + aB.z * 6.2832);
+    vec2 c = side * w + dir * (u - 0.5) * 2.0 * aA.z;
+    float d = max(length(c), 0.015);
+    float q = sqrt(max(0.0, 1.0 - d * d / (BODY_R * BODY_R)));
+    return vec2(BODY_C + BODY_BOT * q, atan(c.y, c.x));
+  }
   if (aB.w > 1.5) {
     float k = aA.z + aD.x * 12.0 * sin(u * aD.y * 6.2832 + aB.z * 6.2832);
     return doorRing(k, aA.x + aA.w * u);

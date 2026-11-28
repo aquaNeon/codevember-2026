@@ -120,6 +120,14 @@ float segDist(vec2 p, vec2 a, vec2 b) {
   return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
 }
 
+// RINGS
+// a few around each island, then plain sand so the type stays clear
+float garden(float field, float rakeField) {
+  float rise = 1.0 - smoothstep(0.0, 0.32, field);
+  float rings = smoothstep(0.18, 0.4, field) * (1.0 - smoothstep(RINGS - 0.6, RINGS, field));
+  return BERM * rise - G_GARDEN * groove(rakeField / PITCH) * rings;
+}
+
 vec2 gFrag;
 
 // LANE MAP
@@ -292,6 +300,9 @@ void main() {
     vec3 nb = zn > 0.0 && m.z > 0.4 ? mix(own, nearby(mp), zn) : own;
     h = lane(m.y, m.z, m.w, fr, soft, nb);
     h = mix(gap(r < R_CENTRE ? bare(r) : BERM, nb, r), h, smoothstep(0.5, 1.0, nb.x) * mix(1.0, smoothstep(0.5, 1.0, cover), zn));
+    // LANE END
+    // follows the garden's slope where the lane runs out past the gate
+    h += garden(field, rakeField) - BERM;
   } else if (r < R_CENTRE) {
     // CENTRE
     // only the gaps the spiral leaves: plain sand that rises into the rim
@@ -319,11 +330,7 @@ void main() {
     }
   } else {
     // GARDEN
-    float rise = 1.0 - smoothstep(0.0, 0.32, field);
-    // RINGS
-    // a few around each island, then plain sand so the type stays clear
-    float rings = smoothstep(0.18, 0.4, field) * (1.0 - smoothstep(RINGS - 0.6, RINGS, field));
-    h = BERM * rise - G_GARDEN * groove(rakeField / PITCH) * rings;
+    h = garden(field, rakeField);
   }
   h += grain;
   h = max(h, mossH);

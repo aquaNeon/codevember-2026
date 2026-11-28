@@ -102,7 +102,10 @@ vec2 pathAt(float u) {
     return doorRing(k, aA.x + aA.w * u);
   }
   float s = aA.x + aA.z * u + aD.x * sin(u * aD.y * 6.2832 + aB.z * 6.2832);
-  return door(vec2(s, aA.y + aA.w * u), gHor, gDoor);
+  // POLE
+  // kept off the bottom pole, where the surface pinches and normals break
+  vec2 sp = door(vec2(s, aA.y + aA.w * u), gHor, gDoor);
+  return vec2(min(sp.x, 0.99), sp.y);
 }
 
 float offAt(float u, vec2 sp) {

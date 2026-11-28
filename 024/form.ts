@@ -15,10 +15,11 @@ export const RING_N = 18;
 export const DOOR_N = 150;
 export const FINE_N = 3300;
 export const BLADE_N = 150;
+export const LIP_N = 90; // change doorway lip strands here
 export const WEAVE_N = DOOR_N + FINE_N + BLADE_N;
 
 const BODY = { c: 0.69, top: 0.43, bot: 0.31, r: 0.6 };
-export const DOOR = { s: 0.82, ph: 1.32, r: 0.29, band: 0.15 };
+export const DOOR = { s: 0.785, ph: 1.32, r: 0.29, band: 0.15 };
 const Z_SQUASH = 0.95;
 const TAU = Math.PI * 2;
 
@@ -93,7 +94,7 @@ float gEdge = 0.0;
 // DOORWAY
 // ragged oval, taller than wide, fuller below
 float doorJit(float x) { return 1.0 + 0.02 * sin(x * 150.0 + 1.0); }
-float doorB(float below) { return DOOR_RAD * (below > 0.0 ? 1.18 : 0.96); }
+float doorB(float below) { return DOOR_RAD * (below > 0.0 ? 1.06 : 0.96); }
 const float DOOR_A = DOOR_RAD * 0.9;
 // DOOR PUSH
 // strands pushed out of the oval into an edge band; radial from an off-centre point
@@ -158,6 +159,7 @@ type Strand = {
   mFreq: number;
   key: number;
   layer: number;
+  seed?: number;
 };
 
 export class Form {
@@ -269,7 +271,7 @@ export class Form {
     for (let i = 0; i < n; i++) {
       const s = base();
       const broad = i % Math.round(n / BLADE_N) === 0;
-      const s0 = Math.min(0.99, pickS((i + rnd()) / n));
+      const s0 = Math.min(0.97, pickS((i + rnd()) / n));
       const r = radius(s0);
       const bare = 1 - 0.85 * smoothstep(0.74, 0.92, s0);
       const warp = rnd() < 0.4;
@@ -285,6 +287,7 @@ export class Form {
         : slant
           ? range(0.06, 0.16) * (rnd() < 0.5 ? -1 : 1)
           : range(-0.1, 0.1);
+      s.ds = Math.min(s.ds, 0.985 - s0);
       s.width = broad ? range(0.022, 0.04) : range(0.005, 0.012);
       // BELLY ENDS
       // ends under the doorway stay tucked so the belly reads smooth
@@ -319,6 +322,32 @@ export class Form {
       s.depth = -0.05 + 0.058 * (rank / weave.length) + range(-0.002, 0.002);
       if (s.type === TYPE.door) s.depth = -0.016 + range(-0.004, 0.03) * 0.4;
     });
+    // LIP
+    // lower arc of the doorway; own generator keeps the other strands unchanged
+    const lip = mulberry(2425);
+    const lr = (a: number, b: number) => a + (b - a) * lip();
+    for (let i = 0; i < LIP_N; i++) {
+      const dph = lr(0.35, 0.75) * Math.PI * (lip() < 0.5 ? -1 : 1);
+      const j = lip();
+      weave.push({
+        s0: Math.PI * 0.5 - dph * 0.5 + lr(-0.9, 0.9),
+        ph0: 0,
+        ds: 1.02 + Math.pow(lip(), 1.3) * 0.55,
+        dph,
+        depth: -0.012 + lr(0, 0.014),
+        width: lr(0.008, 0.018),
+        type: TYPE.door,
+        b: 0,
+        flags: FLAG.fine | (lip() < 0.08 ? FLAG.loose : 0),
+        twist: 0,
+        hue: lip(),
+        mAmp: lr(0.002, 0.006),
+        mFreq: lr(1, 3),
+        key: 0.94 + 0.06 * j,
+        layer: 0,
+        seed: lip(),
+      });
+    }
     weave.sort((a, b) => a.key - b.key);
     const span = 1 - WIN * TIGHT;
     weave.forEach((s, rank) => {
@@ -366,7 +395,7 @@ export class Form {
           s.dph,
           s.depth,
           s.width,
-          rnd(),
+          s.seed ?? rnd(),
           s.type,
           s.b,
           s.flags,

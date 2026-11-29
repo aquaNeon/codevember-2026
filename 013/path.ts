@@ -15,13 +15,16 @@ const LEFT_B = BOTTOM - 0.68;
 const RIGHT_A = BOTTOM + 0.4;
 const RIGHT_B = BOTTOM + 0.7;
 const GATE_OUT = 2.3;
+const GATE_LEAD = 0.45; // change lane start beyond the gate stones here
 const GOAL_TURN = 0.8;
 // CENTRE SPIRAL
 // the last lane winds in to the middle, one wrap per pitch
 export const SPIRAL_PITCH = 0.7;
-const LOOP_R = 0.12; // change centre circle here; keep under half a lane
+export const LOOP_R = 0.95; // change the ring round the centre stone here
+const LOOP_SNAP = 0.015;
 const SPIRAL_PULL = 2;
 const BEND_REACH = 0.6;
+const GROW = 0.12; // change lane overlap round the centre here
 
 const ring = (k: number) => R_OUT + HALF_LANE - k;
 
@@ -42,13 +45,16 @@ export type Path = {
   spiral: number;
   loop: number;
   loopLen: number;
+  loopA: number;
   gate: [number, number, number, number];
+  pivots: number[];
 };
 
 export function build(): Path {
   const xs: number[] = [];
   const ys: number[] = [];
   const ids: number[] = [];
+  const pivots: number[] = [];
   const push = (x: number, y: number, id: number) => {
     xs.push(x);
     ys.push(y);
@@ -79,6 +85,7 @@ export function build(): Path {
     const ey = Math.sin(a);
     const bx = -ey * side;
     const by = ex * side;
+    pivots.push(rc * ex, rc * ey);
     const n = Math.max(1, Math.ceil((Math.abs(f1 - f0) * rho) / STEP));
     for (let i = 1; i <= n; i++) {
       const f = f0 + ((f1 - f0) * i) / n;
@@ -99,8 +106,10 @@ export function build(): Path {
   const qx = 8 * ex - ey * 1.5;
   const qy = 8 * ey + ex * 1.5;
   const gate: Path["gate"] = [qx + ex * GATE_OUT, qy + ey * GATE_OUT, qx, qy];
-  push(gate[0], gate[1], 0);
-  line(gate[0], gate[1], qx, qy, 0);
+  // LEAD
+  // the lane starts between the gate stones, a smooth band short of their rings
+  push(gate[0] + ex * GATE_LEAD, gate[1] + ey * GATE_LEAD, 0);
+  line(gate[0] + ex * GATE_LEAD, gate[1] + ey * GATE_LEAD, qx, qy, 0);
   turn(LEFT_A, 1, 8, 1.5, Math.PI / 2, Math.PI, 3);
 
   // CIRCUITS
@@ -135,8 +144,8 @@ export function build(): Path {
     th = t;
     const want = Math.max(LOOP_R, r0 - (SPIRAL_PITCH * wound) / TAU);
     // LOOP CLOSE
-    // stop steering at the circle; the loop closes at the radius reached
-    if (want <= LOOP_R) break;
+    // steer until the spiral lies on the circle, then close it exactly
+    if (want <= LOOP_R && r - LOOP_R < LOOP_SNAP) break;
     if (spiral < 0 && r < R_CENTRE) spiral = xs.length;
     // STEER
     // clockwise tangent plus a pull toward the spiral radius at this angle
@@ -154,7 +163,7 @@ export function build(): Path {
   // one exact clockwise turn round the middle, so the rake can circle it
   const loopAt = xs.length - 1;
   const a0 = Math.atan2(y, x);
-  const lr = Math.hypot(x, y);
+  const lr = LOOP_R;
   const ln = Math.ceil((TAU * lr) / STEP);
   for (let i = 1; i <= ln; i++) {
     const a = a0 - (TAU * i) / ln;
@@ -177,7 +186,9 @@ export function build(): Path {
     spiral,
     loop: 0,
     loopLen: 0,
+    loopA: a0,
     gate,
+    pivots,
   };
   for (let i = 1; i < n; i++)
     p.s[i] = p.s[i - 1] + Math.hypot(p.x[i] - p.x[i - 1], p.y[i] - p.y[i - 1]);
@@ -236,7 +247,10 @@ export function build(): Path {
 export function strip(p: Path) {
   const v = new Float32Array(p.n * 18);
   for (let i = 0; i < p.n; i++) {
-    const hw = p.half[i];
+    // GROW
+    // lanes round the centre overlap a little, so no half-res cracks open between them
+    const e = 1 + GROW * Math.min(1, Math.max(0, R_CENTRE + 1 - Math.hypot(p.x[i], p.y[i])));
+    const hw = p.half[i] * e;
     const nx = -p.ty[i] * hw;
     const ny = p.tx[i] * hw;
     // PIVOT
@@ -248,9 +262,13 @@ export function strip(p: Path) {
     const side = Math.sign(k);
     const o = i * 18;
     const sf = p.soft[i];
-    v.set([p.x[i] + nx, p.y[i] + ny, p.s[i], 1, rc - side * hw, sf], o);
-    v.set([p.x[i], p.y[i], p.s[i], 0, rc, sf], o + 6);
-    v.set([p.x[i] - nx, p.y[i] - ny, p.s[i], -1, rc + side * hw, sf], o + 12);
+    const lx = p.x[i] + nx;
+    const ly = p.y[i] + ny;
+    const qx = p.x[i] - nx;
+    const qy = p.y[i] - ny;
+    v.set([lx, ly, p.s[i], e, Math.min(rc - side * hw, toPivot(p, lx, ly)), sf], o);
+    v.set([p.x[i], p.y[i], p.s[i], 0, Math.min(rc, toPivot(p, p.x[i], p.y[i])), sf], o + 6);
+    v.set([qx, qy, p.s[i], -e, Math.min(rc + side * hw, toPivot(p, qx, qy)), sf], o + 12);
   }
   const idx = new Uint16Array((p.n - 1) * 12);
   for (let i = 0; i < p.n - 1; i++) {
@@ -259,6 +277,15 @@ export function strip(p: Path) {
     idx.set([a, a + 1, b, a + 1, b + 1, b, a + 1, a + 2, b + 1, a + 2, b + 2, b + 1], i * 12);
   }
   return { v, idx };
+}
+
+// TURN PIVOTS
+// true distance on both sides of each arc-turn joint, so the wall end stays round
+function toPivot(p: Path, x: number, y: number) {
+  let m = MAX_RADIUS;
+  for (let k = 0; k < p.pivots.length; k += 2)
+    m = Math.min(m, Math.hypot(x - p.pivots[k], y - p.pivots[k + 1]));
+  return m;
 }
 
 export function nearest(p: Path, x: number, y: number, i0 = 0, i1 = p.n - 1) {

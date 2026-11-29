@@ -12,8 +12,8 @@ const BEND_SLOW = 1.0;
 const LOOK_UNITS = 0.4;
 const TURN_HZ = 1.1;
 const CENTRE_S = 2.6; // change centre pause here
-const REST_S = 0.6;
-const ARRIVE_UNITS = 0.3;
+const REST_S = 0.2;
+const ARRIVE_UNITS = 0.02;
 const GLIDE_S = 0.5;
 const LIFT_UNITS = 0.45;
 const GRAB_UNITS = 1.1;
@@ -23,7 +23,7 @@ const WALK_UPS = 5; // change self-walk speed here
 const KEY_UNITS = 0.6;
 const METRES_PER_UNIT = 0.6;
 const SUN_AZ_RAD = 2.3;
-const SUN_EL_RAD = 0.34;
+const SUN_EL_RAD = 0.4;
 const AO_UNITS = 0.35;
 
 export type Phase = "rest" | "raking" | "walking" | "centre" | "back";
@@ -41,6 +41,9 @@ const GATE: Stone[] = [
   [0.1, 0.95, 0.32, 1.15, 0.5, 0.8],
   [0.25, -0.92, 0.26, 1.1, -0.4, 0.8],
 ];
+// GOAL
+// one stone at the centre, in lanes from it, the closing loop wraps round it
+const GOAL: Stone = [0, 0, 0.4, 1, 0.5, 0.72];
 const STONES_TALL: Stone[] = [
   [0.2, 0.89, 1.5, 1.25, 0.3, 0.62],
   [0.43, 0.95, 0.65, 1.1, -0.5, 0.7],
@@ -169,6 +172,7 @@ export class Garden {
       "uRake",
       "uLift",
       "uSpiral",
+      "uLoop",
     ] as const;
     this.um = uniforms(gl, this.mapProg, ["uRes", "uCentre", "uUnit", "uLen"]);
     this.uh = uniforms(gl, this.heightProg, field);
@@ -404,7 +408,7 @@ export class Garden {
   private step(dt: number) {
     const p = this.path;
     let busy = false;
-    const prev = this.head;
+    let prev = this.head;
 
     if (this.gliding) {
       this.glideT = Math.min(1, this.glideT + dt / GLIDE_S);
@@ -427,7 +431,7 @@ export class Garden {
 
     // WALK
     if (this.walking) {
-      const end = this.walking > 0 ? p.loop : REST_S;
+      const end = this.walking > 0 ? p.length : REST_S;
       const left = Math.abs(end - this.target);
       const bend = p.bend[at(p, this.target)];
       const want = (WALK_UPS * Math.min(1, left / 1.5 + 0.04)) / (1 + BEND_SLOW * 0.6 * bend);
@@ -454,11 +458,12 @@ export class Garden {
     if (
       this.walking > 0 &&
       !this.outward &&
-      this.head >= p.loop - ARRIVE_UNITS &&
+      this.head >= p.length - ARRIVE_UNITS &&
       this.pause <= 0
     ) {
       this.pause = this.reducedMotion ? 0.01 : CENTRE_S;
-      this.target = p.loop;
+      this.freshen(wrapS(p, this.head), p.length);
+      this.target = p.length;
       this.outward = true;
       this.resume = this.walking > 0;
       this.walking = 0;
@@ -467,13 +472,16 @@ export class Garden {
     }
     if (this.pause > 0) {
       this.pause -= dt;
-      this.target = p.loop;
+      this.target = p.length;
       const t = 1 - Math.max(0, this.pause) / CENTRE_S;
       this.lift = Math.sin(Math.PI * Math.min(1, t * 1.6)) * 0.12;
       busy = true;
       if (this.pause <= 0) {
         this.pause = 0;
         this.lift = 0;
+        // WAY OUT
+        // same point, one lap down, so it leaves by the spiral and the ring stays whole
+        prev = this.head = this.target = p.loop;
         if (this.resume) this.walking = -1;
         this.resume = false;
         if (this.dragging) this.follow();
@@ -633,12 +641,25 @@ export class Garden {
     const ex = (gx - ix) / el;
     const ey = (gy - iy) / el;
     for (let i = 0; i < STONES; i++) {
-      const gate = i >= set.length;
-      const [fx, fy, sr, stretch, angle, height] = gate ? GATE[i - set.length] : set[i];
+      const goal = i === set.length + GATE.length;
+      const gate = i >= set.length && !goal;
+      const [fx, fy, sr, stretch, angle, height] = goal
+        ? GOAL
+        : gate
+          ? GATE[i - set.length]
+          : set[i];
       // GATE FRAME
       // fx along the entrance, fy across it
-      this.stoneData[i * 4] = gate ? gx + ex * fx - ey * fy : (fx * w - this.cx) / this.unit;
-      this.stoneData[i * 4 + 1] = gate ? gy + ey * fx + ex * fy : -(fy * h - this.cy) / this.unit;
+      this.stoneData[i * 4] = goal
+        ? fx
+        : gate
+          ? gx + ex * fx - ey * fy
+          : (fx * w - this.cx) / this.unit;
+      this.stoneData[i * 4 + 1] = goal
+        ? fy
+        : gate
+          ? gy + ey * fx + ex * fy
+          : -(fy * h - this.cy) / this.unit;
       this.stoneData[i * 4 + 2] = sr;
       this.stoneData[i * 4 + 3] = i * 1.7 + 0.3;
       this.shapeData[i * 4] = stretch;
@@ -746,6 +767,7 @@ export class Garden {
       gl.uniform1f(u.uMapScale, aux ? 1 : 0.5);
       gl.uniform1f(u.uLen, this.path.length);
       gl.uniform1f(u.uSpiral, this.path.s[this.path.spiral]);
+      gl.uniform3f(u.uLoop, this.path.loop, this.path.loopLen, this.path.loopA);
       const g = this.path.gate;
       gl.uniform4f(u.uGate, g[0], g[1], g[2], g[3]);
       gl.uniform4fv(u.uStone, this.stoneData);

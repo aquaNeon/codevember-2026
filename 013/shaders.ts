@@ -1,8 +1,8 @@
-import { R_CENTRE, R_OUT } from "./path";
+import { LOOP_R, R_CENTRE, R_OUT, SPIRAL_PITCH } from "./path";
 
 const f = (n: number) => n.toFixed(4);
 
-export const STONES = 6;
+export const STONES = 7;
 export const S_ENCODE = 65000;
 const PIVOT_MAX = "4.0";
 
@@ -18,7 +18,7 @@ out vec4 vSD;
 void main() {
   vSD = vec4(aVert.zw, aPivot);
   vec2 px = aVert.xy * uUnit + uCentre;
-  gl_Position = vec4(px / uRes * 2.0 - 1.0, abs(aVert.w) * 2.0 - 1.0, 1.0);
+  gl_Position = vec4(px / uRes * 2.0 - 1.0, abs(aVert.w) * 1.6 - 1.0, 1.0);
 }`;
 
 export const MAP_FS = `#version 300 es
@@ -79,6 +79,7 @@ uniform float uUnit;
 uniform float uMapScale;
 uniform float uLen;
 uniform float uSpiral;
+uniform vec3  uLoop;
 uniform vec4  uGate;
 uniform vec4  uStone[${STONES}];
 uniform vec4  uShape[${STONES}];
@@ -95,9 +96,19 @@ const float PITCH    = 0.175;
 const float G_REST   = 0.006;
 const float G_FRESH  = 0.040;
 const float G_GARDEN = 0.024;
+const float FRESH_IN = 1.4; // change fresh groove lead-in here
+const float LANE_IN  = 0.7; // change lane taper at the gate here
 const float SMIN_K   = 0.9;
+const float RING_FIT = 1.36; // change ring start round the stones here
 const float RINGS    = 1.5;
 const float SEAM_CLEAR = 0.32;
+const float SEAM_END     = 0.3;
+const float SEAM_TAPER   = 0.5; // change line tip length here
+const float SEAM_STAGGER = 0.4;
+const float GAP_BLEND = 0.2; // change soft lane fade into bare sand here
+const float GAP_ZONE  = 0.9;
+const float LOOP_R    = ${f(LOOP_R)};
+const float LOOP_HALF = ${f(SPIRAL_PITCH / 2)};
 ${RAKE}
 ${NOISE}
 
@@ -111,6 +122,14 @@ float groove(float x) { return 0.5 - 0.5 * cos(6.28318 * x); }
 float segDist(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
   return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
+}
+
+// RINGS
+// a few around each island, then plain sand so the type stays clear
+float garden(float field, float rakeField) {
+  float rise = 1.0 - smoothstep(0.0, 0.32, field);
+  float rings = smoothstep(0.18, 0.4, field) * (1.0 - smoothstep(RINGS - 0.6, RINGS, field));
+  return BERM * rise - G_GARDEN * groove(rakeField / PITCH) * rings;
 }
 
 vec2 gFrag;
@@ -132,6 +151,7 @@ float coverage(vec2 mp) {
 }
 
 float soft;
+float cover;
 vec4 readMap(vec2 mp) {
   vec2 b = floor(mp);
   vec2 fr = mp - b;
@@ -147,33 +167,100 @@ vec4 readMap(vec2 mp) {
       soft += w * float(t.a);
     }
   }
+  cover = acc.x;
   if (acc.x < 0.5) return vec4(0.0);
   acc.yzw /= acc.x;
   soft = soft / acc.x / 65535.0;
   return vec4(1.0, acc.y / ${f(S_ENCODE)} * uLen, acc.z / 65535.0, acc.w / 65535.0 * ${PIVOT_MAX});
 }
 
+// BARE
+// sand where no lane runs inside the centre; full height on the goal stone's island
+float bare(float r) {
+  return BERM * max(smoothstep(R_CENTRE - 0.6, R_CENTRE - 0.1, r), 1.0 - smoothstep(0.5, 0.75, r));
+}
+
+float rimGate(float s) { return smoothstep(uSpiral + 1.0, uSpiral + 2.0, s); }
+
+// NEARBY
+// smooth-kernel mean of coverage, softness and rim gate over a texel lattice
+vec3 nearby(vec2 mp) {
+  float reach = max(GAP_BLEND * uUnit * uMapScale, 3.0);
+  int stride = max(1, int(reach / 5.0 + 0.5));
+  int n = int(reach) / stride + 1;
+  ivec2 c = ivec2(floor(mp / float(stride) + 0.5)) * stride;
+  vec3 acc = vec3(0.0);
+  float sum = 0.0;
+  for (int y = -n; y <= n; y++) {
+    for (int x = -n; x <= n; x++) {
+      ivec2 p = c + ivec2(x, y) * stride;
+      vec2 d = (vec2(p) - mp) / reach;
+      float w = max(0.0, 1.0 - dot(d, d));
+      w *= w;
+      if (w == 0.0) continue;
+      sum += w;
+      uvec4 t = texelFetch(uMap, clamp(p, ivec2(0), mapSize - 1), 0);
+      float sf = float(t.a) / 65535.0;
+      if (t.r > 0u) acc += w * vec3(1.0, sf, sf * rimGate(float(t.r - 1u) / ${f(S_ENCODE)} * uLen));
+    }
+  }
+  return vec3(acc.x / sum, acc.yz / max(acc.x, 1e-3));
+}
+
+float zone(float r) { return 1.0 - smoothstep(R_CENTRE + GAP_ZONE - 0.3, R_CENTRE + GAP_ZONE, r); }
+
+float rim(float r) { return smoothstep(R_CENTRE - 0.32, R_CENTRE - 0.06, r); }
+
+// GAP
+// bare sand rising to wall height as lanes close in
+float gap(float base, vec3 nb, float r) {
+  return mix(base, mix(BERM * (1.0 - nb.y), BERM, rim(r) * nb.z), smoothstep(0.5, 1.0, nb.x));
+}
+
 float fresh(float s) { return texture(uFresh, vec2(s / uLen, 0.5)).r; }
 
-float lane(float s, float ad, float pivot, float fr, float sf) {
+float lane(float s, float ad, float pivot, float fr, float sf, vec3 nb) {
   // WALL NUB
-  // wall ends swell into a nub round the turn pivot; none on the spiral
-  float wall = max(smoothstep(0.64, 1.0, ad), 1.0 - smoothstep(0.04, 0.3, pivot)) * (1.0 - sf);
+  // round cap about the turn pivot, wall profile; none on the spiral
+  float wall = max(smoothstep(0.64, 1.0, ad), 1.0 - smoothstep(0.0, 0.18, pivot)) * (1.0 - nb.y);
+  // LANE START
+  // fresh tines narrow, deepen and sharpen in after the rest fade
+  float lead = smoothstep(0.1, FRESH_IN, s);
+  float tine = 0.5 * mix(1.0, sqrt(lead), fr);
+  fr *= lead;
   float span = mix(INNER, 1.0, sf);
-  float g = groove((ad + span) / (2.0 * span) * TINES);
+  float g = 0.5 + 0.5 * cos(3.14159 * clamp(abs(fract((ad + span) / (2.0 * span) * TINES) - 0.5) / max(tine, 1e-3), 0.0, 1.0));
   g = mix(g, g * g * (1.6 - 0.6 * g), fr);
   // PIVOT
   // tines that would pivot in place at tight turns leave smooth sand
-  float inner = (1.0 - smoothstep(span - 0.06, span, ad) * (1.0 - sf)) * smoothstep(0.1, 0.3, pivot);
+  float inner = (1.0 - step(span, ad) * (1.0 - sf)) * smoothstep(0.1, 0.3, pivot);
+  float lip = 0.25 * (1.0 - sf) * (1.0 - smoothstep(span - 0.06, 1.0, ad)) * smoothstep(0.1, 0.3, pivot);
   float depth = mix(G_REST, G_FRESH, fr);
   // SPIRAL RIDGE
   // wraps meet at a ridge independent of either side's freshness
-  float h = BERM * wall - depth * (g - 0.25 * (1.0 - sf)) * inner;
+  float h = BERM * wall - depth * (g * inner - lip);
   // RIM
   // outer wrap rises into the centre rim, except at the lane entry
   float r = length(gFrag);
-  h = mix(h, BERM, smoothstep(R_CENTRE - 0.32, R_CENTRE - 0.06, r) * sf * smoothstep(uSpiral + 1.0, uSpiral + 2.0, s));
-  return mix(BERM, h, smoothstep(0.0, 0.45, s));
+  h = mix(h, BERM, rim(r) * nb.z);
+  return mix(BERM, h, smoothstep(0.0, LANE_IN, s));
+}
+
+// RING
+// exact circle round the goal stone; its two ends share freshness
+float ringFresh(vec2 g) {
+  float u = mod(uLoop.z - atan(g.y, g.x), 6.28318) * LOOP_R;
+  float back = uLoop.y - u;
+  float a = fresh(uLoop.x + u);
+  float b = fresh(uLoop.x - back) * (1.0 - smoothstep(0.3, 1.3, back));
+  return max(max(a, b), fresh(uLen) * (1.0 - smoothstep(0.0, 1.0, u)));
+}
+
+float ring(float r, float fr) {
+  float d = min(abs(r - LOOP_R) / LOOP_HALF, 1.0);
+  float g = groove((d + 1.0) * 0.5 * TINES);
+  g = mix(g, g * g * (1.6 - 0.6 * g), fr);
+  return BERM * (1.0 - smoothstep(0.46, 0.62, r)) - mix(G_REST, G_FRESH, fr) * g;
 }
 
 void main() {
@@ -190,6 +277,9 @@ void main() {
   // ISLANDS
   // ripples follow the distance to everything that sits in the sand
   float field = smin(r - R_OUT, segDist(g, uGate.xy, uGate.zw) - 0.5, 0.5);
+  // RAKE FIELD
+  // smooth ellipse per stone, so the rings stay true while the moss edge stays ragged
+  float rakeField = field;
   float stoneH = -1.0;
   float stone = 0.0;
   float moss = 0.0;
@@ -202,7 +292,10 @@ void main() {
     q.x /= sh.x;
     float rho = length(q);
     float a = atan(q.y, q.x);
-    float rr = st.z * (1.0 + 0.07 * sin(2.0 * a + st.w) + 0.045 * sin(3.0 * a + 2.0 * st.w) + 0.02 * sin(5.0 * a + 3.0 * st.w));
+    // GOAL
+    // the centre stone is near round so the ring hugs it evenly
+    float rough = i == ${STONES - 1} ? 0.25 : 1.0;
+    float rr = st.z * (1.0 + rough * (0.07 * sin(2.0 * a + st.w) + 0.045 * sin(3.0 * a + 2.0 * st.w) + 0.02 * sin(5.0 * a + 3.0 * st.w)));
     float x = rho / rr;
     float dome = sqrt(max(0.0, 1.0 - x * x));
     // GRANITE
@@ -211,7 +304,7 @@ void main() {
     float ridge = 1.0 - abs(noise(q * 4.2 + 3.0 * st.w) * 2.0 - 1.0);
     float fissure = pow(1.0 - abs(noise(q * vec2(2.2, 6.5) + st.w) * 2.0 - 1.0), 14.0);
     float hs = sh.w * st.z * pow(dome, 0.72) * (0.86 + 0.16 * bumps + 0.05 * ridge * ridge) - 0.018 * fissure * dome;
-    float mOuter = rr * (1.22 + 0.16 * noise(q / max(rho, 1e-3) * 1.6 + st.w) + 0.08 * noise(q * 4.0));
+    float mOuter = rr * (1.22 + rough * (0.16 * noise(q / max(rho, 1e-3) * 1.6 + st.w) + 0.08 * noise(q * 4.0)));
     float mm = 1.0 - smoothstep(mOuter - 0.12, mOuter, rho);
     if (x < 1.0 && hs > stoneH) stoneH = hs;
     stone = max(stone, 1.0 - smoothstep(0.96, 1.0, x));
@@ -219,15 +312,29 @@ void main() {
     moss = max(moss, mm * step(0.96, x));
     if (mm > 0.0) mossH = max(mossH, mh);
     field = smin(field, (rho - mOuter) * sh.x - 0.08, SMIN_K);
+    rakeField = smin(rakeField, (rho - st.z * RING_FIT) * sh.x - 0.08, SMIN_K);
   }
 
-  if (m.x > 0.0) {
+  if (r < LOOP_R + LOOP_HALF) {
+    fr = ringFresh(g);
+    h = ring(r, fr);
+  } else if (m.x > 0.0) {
     fr = fresh(m.y);
-    h = lane(m.y, m.z, m.w, fr, soft);
+    // GAP EDGE
+    // round the centre, walls and rim follow the disc mean; lanes meet gaps
+    float zn = zone(r);
+    vec3 own = vec3(1.0, soft, soft * rimGate(m.y));
+    vec3 nb = zn > 0.0 && m.z > 0.4 ? mix(own, nearby(mp), zn) : own;
+    h = lane(m.y, m.z, m.w, fr, soft, nb);
+    h = mix(gap(r < R_CENTRE ? bare(r) : BERM, nb, r), h, smoothstep(0.5, 1.0, nb.x) * mix(1.0, smoothstep(0.5, 1.0, cover), zn));
+    // LANE END
+    // follows the garden's slope where the lane runs out past the gate
+    h += garden(field, rakeField) - BERM;
+    h *= smoothstep(0.0, 0.08, r - LOOP_R - LOOP_HALF);
   } else if (r < R_CENTRE) {
     // CENTRE
     // only the gaps the spiral leaves: plain sand that rises into the rim
-    h = BERM * smoothstep(R_CENTRE - 0.6, R_CENTRE - 0.1, r);
+    h = gap(bare(r), nearby(mp), r);
   } else if (r < R_OUT) {
     // SEAM
     // where the turns gather: straight raked lines, kept clear of the walls around them
@@ -239,15 +346,19 @@ void main() {
       near += coverage(mp + o * reach) + coverage(mp + o * reach * 0.5);
     }
     float open = 1.0 - smoothstep(0.0, 3.0, near);
-    float lines = smoothstep(R_CENTRE + 0.1, R_CENTRE + 0.5, r) * (1.0 - smoothstep(R_OUT - 0.5, R_OUT - 0.2, r));
-    h = BERM - 0.75 * G_GARDEN * groove(g.x / PITCH) * open * lines;
+    float lines = smoothstep(R_CENTRE + 0.1, R_CENTRE + 0.5, r);
+    // LINE ENDS
+    // rounded tips that lift out short of the garden, staggered per line
+    float end = R_OUT - SEAM_END + (hash(vec2(floor(g.x / PITCH), 3.7)) - 0.5) * SEAM_STAGGER - r;
+    float q = clamp(abs(fract(g.x / PITCH) - 0.5) / max(0.5 * sqrt(clamp(end / (0.5 * PITCH), 0.0, 1.0)), 1e-3), 0.0, 1.0);
+    float fade = smoothstep(0.0, SEAM_TAPER, end);
+    h = BERM - 0.75 * G_GARDEN * (0.5 + 0.5 * cos(3.14159 * q)) * fade * open * lines;
+    if (r < R_CENTRE + GAP_ZONE) {
+      h = mix(h, gap(h, nearby(mp), r), zone(r));
+    }
   } else {
     // GARDEN
-    float rise = 1.0 - smoothstep(0.0, 0.32, field);
-    // RINGS
-    // a few around each island, then plain sand so the type stays clear
-    float rings = smoothstep(0.18, 0.4, field) * (1.0 - smoothstep(RINGS - 0.6, RINGS, field));
-    h = BERM * rise - G_GARDEN * groove(field / PITCH) * rings;
+    h = garden(field, rakeField);
   }
   h += grain;
   h = max(h, mossH);
@@ -299,13 +410,14 @@ uniform float uLift;
 out vec4 oColor;
 
 const int   STEPS    = 22;
-const float PENUMBRA = 0.09;
+const float PENUMBRA = 0.22; // change shadow softness here
 const vec3  SAND     = vec3(0.936, 0.912, 0.868);
 const vec3  STONE    = vec3(0.4, 0.39, 0.37);
 const vec3  MOSS     = vec3(0.37, 0.43, 0.20);
 const vec3  WOOD     = vec3(0.56, 0.41, 0.27);
-const vec3  SKY      = vec3(0.86, 0.88, 0.93);
-const vec3  SUN      = vec3(1.0, 0.965, 0.91);
+const vec3  SKY      = vec3(0.86, 0.90, 0.97);
+const vec3  SUN      = vec3(1.0, 0.955, 0.88);
+const vec3  BOUNCE   = vec3(0.075, 0.066, 0.054);
 ${RAKE}
 ${NOISE}
 
@@ -334,6 +446,12 @@ void main() {
   float fr = max(0.5 - aux.b, 0.0) * 2.0;
   float hx = texelFetch(uHeight, ip + ivec2(1, 0), 0).r - texelFetch(uHeight, ip - ivec2(1, 0), 0).r;
   float hy = texelFetch(uHeight, ip + ivec2(0, 1), 0).r - texelFetch(uHeight, ip - ivec2(0, 1), 0).r;
+  // RAKE EDGE
+  // ground beside the rake ignores the jump up to it
+  if (wood < 0.5 && textureLod(uAux, uv, 1.0).a > 0.004) {
+    hx = clamp(hx, -0.02, 0.02);
+    hy = clamp(hy, -0.02, 0.02);
+  }
   vec3 n = normalize(vec3(-hx * uUnit * 0.5, -hy * uUnit * 0.5, 1.0));
 
   // SHADOW
@@ -354,7 +472,7 @@ void main() {
     float ray = h + du * tanEl;
     // GROUND ONLY
     // the rake is too thin to march; it gets its own shadow below
-    float hs = texture(uAux, sp / uRes).a > 0.02 ? -1.0 : texture(uHeight, sp / uRes).r;
+    float hs = textureLod(uAux, sp / uRes, 1.0).a > 0.004 ? -1.0 : texture(uHeight, sp / uRes).r;
     sh = min(sh, clamp((ray - hs) / (du * PENUMBRA), 0.0, 1.0));
     if (sh <= 0.0) break;
   }
@@ -393,8 +511,8 @@ void main() {
   // LIGHT
   float flatLit = uSun.z;
   float lit = max(dot(n, uSun), 0.0) / flatLit;
-  lit = lit / (1.0 + 0.3 * max(lit - 1.0, 0.0));
-  vec3 col = alb * (SKY * 0.52 * (0.6 + 0.4 * n.z) * ao + SUN * 0.57 * lit * sh);
+  lit = lit / (1.0 + 0.45 * max(lit - 1.0, 0.0));
+  vec3 col = alb * (SKY * 0.6 * (0.6 + 0.4 * n.z) * ao + SUN * 0.49 * lit * sh + BOUNCE * (1.0 - min(lit, 1.0) * sh));
   vec3 hv = normalize(uSun + vec3(0.0, 0.0, 1.0));
   col += 0.035 * stone * pow(max(dot(n, hv), 0.0), 18.0) * sh;
 

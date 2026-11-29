@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hive · Codevember 028</title>
+    <meta
+      name="description"
+      content="Honeycomb drawn in lamplight: glowing wax rims, honey like stained glass, and new cells growing at the edge. Your pointer lifts the light. Codevember day 28."
+    />
+    <link
+      rel="preload"
+      href="/fonts/instrument-serif.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/instrument-serif-italic.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#0b0603" />
+    <style>
+      /* DARK */
+      /* doubled selector outranks the shared sheet */
+      :root:root {
+        --bone: #0b0603;
+        --bone-hi: #140b05;
+        --ink: #f4e7cf;
+        --muted: #b39a78;
+        --rule: rgb(244 231 207 / 0.16);
+        --accent: #e8a531;
+        color-scheme: dark;
+      }
+      html,
+      body {
+        background: var(--bone);
+      }
+      body::after {
+        mix-blend-mode: screen;
+        opacity: 0.03;
+      }
+      .cv-figure canvas {
+        touch-action: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+        opacity: 0;
+        transition: opacity 1.4s cubic-bezier(0.2, 0.7, 0.1, 1);
+      }
+      .cv-figure canvas[data-cv-shown] {
+        opacity: 1;
+      }
+      .cv-figure canvas:focus-visible {
+        outline: 1px solid var(--ink);
+        outline-offset: -8px;
+      }
+      @media (hover: hover) {
+        [data-cv-live] .cv-figure canvas:active {
+          cursor: grabbing;
+        }
+      }
+      .fig {
+        position: fixed;
+        top: 64px;
+        right: var(--gutter);
+        margin: 0;
+        color: #d6c3a1;
+        text-align: right;
+      }
+      .fig em {
+        font: italic 400 15px/1.4 var(--serif);
+        letter-spacing: 0;
+        text-transform: none;
+      }
+      .live-only {
+        visibility: hidden;
+      }
+      [data-cv-live] .live-only {
+        visibility: visible;
+      }
+      /* SHADE */
+      .cv-figure::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        mix-blend-mode: multiply;
+        background:
+          radial-gradient(
+            340px 150px at calc(100% - 70px) 70px,
+            rgb(58 22 8 / 0.9) 25%,
+            transparent
+          ),
+          linear-gradient(to bottom, rgb(11 6 3 / 0.55), transparent 140px),
+          linear-gradient(to top, rgb(11 6 3 / 0.5), transparent 220px);
+      }
+      /* STILL */
+      .still {
+        position: absolute;
+        inset: 0;
+        display: none;
+        background: var(--bone) url("/stills/028-wide.webp") center / cover no-repeat;
+      }
+      @media (max-aspect-ratio: 1/1) {
+        .still {
+          background-image: url("/stills/028-tall.webp");
+        }
+      }
+      [data-cv-still] .still {
+        display: block;
+      }
+      [data-cv-still] [data-cv-canvas] {
+        display: none;
+      }
+      .cv-hud dd {
+        font-variant-numeric: tabular-nums;
+        min-width: 13ch;
+      }
+      @media (max-width: 640px) {
+        .fig {
+          display: none;
+        }
+        .cv-figure::after {
+          background:
+            linear-gradient(to bottom, rgb(11 6 3 / 0.7), transparent 260px),
+            linear-gradient(to top, rgb(11 6 3 / 0.55), transparent 160px);
+        }
+        .cv-hud {
+          gap: 8px;
+        }
+        .cv-hud dl {
+          grid-auto-flow: column;
+          grid-template-columns: none;
+          gap: 0 14px;
+        }
+        .cv-hud dt {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+        }
+        .cv-hud dd {
+          min-width: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="cv-top mono">
+      <a href="../">Codevember ’26</a>
+      <span>Day 28 of 30</span>
+      <nav data-cv-nav aria-label="Days"></nav>
+    </header>
+
+    <main data-cv>
+      <div class="cv-figure">
+        <canvas
+          data-cv-canvas
+          tabindex="0"
+          aria-label="A close-up of beeswax honeycomb lit from behind: thin wax walls glow gold, some cells hold glossy amber honey, some are sealed with pale wax caps, and at the lower edge new wax cells grow and fade into the dark. The comb rises slowly as it grows. Move the pointer to lift the light behind the comb, drag to tilt it, and scroll or press the arrow keys to build."
+        ></canvas>
+        <div
+          class="still"
+          role="img"
+          aria-label="Beeswax honeycomb lit from behind, walls glowing gold, cells of amber honey and pale caps, new wax cells at the lower edge"
+        ></div>
+      </div>
+
+      <p class="fig mono">Fig. 28<br /><em>Cera alba</em>, lamplight</p>
+
+      <section class="cv-title">
+        <span class="mono">No. 28</span>
+        <h1>Hive<em>.</em></h1>
+        <p>
+          <em>Built by hand, a cell at a time.</em> Hover to lift the light behind the wax; scroll
+          to build.
+        </p>
+      </section>
+
+      <aside class="cv-hud mono live-only">
+        <dl>
+          <dt>Time</dt>
+          <dd data-cv-time>Day 1, 06:00</dd>
+          <dt>Cells</dt>
+          <dd data-cv-cells>–</dd>
+          <dt>Honey</dt>
+          <dd data-cv-honey>–</dd>
+        </dl>
+        <span data-cv-hint>Scroll to build</span>
+      </aside>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

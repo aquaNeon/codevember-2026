@@ -8,6 +8,12 @@ const scope = self as unknown as DedicatedWorkerGlobalScope;
 const send = (msg: FromWorker) => scope.postMessage(msg);
 let sky: Sky | null = null;
 
+const fail = () => {
+  sky?.dispose();
+  sky = null;
+  send({ t: "fail" });
+};
+
 scope.onmessage = (e: MessageEvent<ToWorker>) => {
   const d = e.data;
   if (d.t === "init") {
@@ -17,13 +23,12 @@ scope.onmessage = (e: MessageEvent<ToWorker>) => {
       send({ t: "fail" });
       return;
     }
-    sky.onHud = (h) => send({ t: "hud", h });
+    sky.onShot = (s) => send({ t: "shot", s });
     sky.onShown = () => send({ t: "shown" });
+    sky.onFail = fail;
     d.canvas.addEventListener("webglcontextlost", (ev) => {
       ev.preventDefault();
-      sky?.dispose();
-      sky = null;
-      send({ t: "fail" });
+      fail();
     });
     return;
   }

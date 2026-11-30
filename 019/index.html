@@ -91,43 +91,47 @@
       [data-cv-still] [data-cv-canvas] {
         display: none;
       }
-      .cv-hud dd {
-        font-variant-numeric: tabular-nums;
-        min-width: 11ch;
+      .cv-top {
+        background: var(--bone);
       }
-      /* MASS BAR */
-      .mass-bar {
-        display: block;
-        width: 132px;
-        height: 1px;
-        background: var(--rule);
+      /* TYPE OUTLINE */
+      .cv-title h1 {
+        -webkit-text-stroke: clamp(6px, 0.55vw, 9px) var(--bone); /* change title outline here */
+        paint-order: stroke fill;
+        stroke-linejoin: round;
       }
-      .mass-bar i {
-        display: block;
-        height: 100%;
-        background: var(--accent);
-        transform-origin: right;
-        transform: scaleX(var(--cv-m, 1));
-        transition: transform 0.12s linear;
+      /* LABELS */
+      .cv-title .mono,
+      .cv-title p span,
+      .cv-hud span,
+      .fig span {
+        padding: 2px 5px; /* change label padding here */
+        border-radius: 4px;
+        background: var(--bone);
+        color: var(--ink);
+        box-decoration-break: clone;
+        -webkit-box-decoration-break: clone;
       }
-      /* TYPE HALO */
-      .cv-title,
-      .cv-hud,
-      .fig {
-        text-shadow:
-          0 0 4px var(--bone),
-          0 0 14px var(--bone);
+      .cv-title .mono {
+        width: fit-content;
+      }
+      :root .cv-title .mono {
+        margin-left: -5px;
+        color: var(--ink);
+      }
+      .cv-hud span,
+      .fig span {
+        margin-right: -5px;
+      }
+      .cv-title p {
+        line-height: 1.4;
+      }
+      .cv-title p span {
+        margin-left: -5px;
       }
       @media (max-width: 640px) {
         .fig {
           display: none;
-        }
-        .cv-hud dl {
-          grid-template-columns: auto auto auto auto;
-          gap: 4px 12px;
-        }
-        .cv-hud dd {
-          min-width: 0;
         }
       }
     </style>
@@ -153,30 +157,23 @@
         ></div>
       </div>
 
-      <p class="fig mono">Fig. 19<br /><span class="live-only" data-cv-shot>Establishing</span></p>
+      <p class="fig mono">
+        <span>Fig. 19</span><br /><span class="live-only" data-cv-shot>Establishing</span>
+      </p>
 
       <section class="cv-title">
         <span class="mono">No. 19</span>
         <h1>Erosion<em>.</em></h1>
         <p>
-          <em>Worn away by the air.</em> A falling stone burns and bursts above the clouds. Tap to
-          send another.
+          <span
+            ><em>Worn away by the air.</em> A falling stone burns and bursts above the clouds. Tap
+            to send another.</span
+          >
         </p>
       </section>
 
       <aside class="cv-hud mono live-only">
-        <dl>
-          <dt>Entry</dt>
-          <dd data-cv-entry>29°</dd>
-          <dt>Altitude</dt>
-          <dd data-cv-alt>–</dd>
-          <dt>Speed</dt>
-          <dd data-cv-speed>–</dd>
-          <dt>Mass</dt>
-          <dd data-cv-mass>1.8 t → 1.80 t</dd>
-        </dl>
-        <span class="mass-bar" aria-hidden="true"><i data-cv-bar></i></span>
-        <span><span data-cv-phase>Incoming</span> · <span>Tap for another</span></span>
+        <span>Tap for another</span>
       </aside>
     </main>
     <script type="module" src="./main.ts"></script>

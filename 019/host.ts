@@ -1,28 +1,19 @@
 import type { Opts } from "./gl";
-import type { Hud, Sky } from "./sky";
+import type { Sky } from "./sky";
 
 export type Sink = {
-  hud: (h: Hud) => void;
+  shot: (s: string) => void;
   shown: () => void;
   fail: () => void;
 };
 
-export const CALLS = [
-  "size",
-  "visibility",
-  "motion",
-  "press",
-  "drag",
-  "lift",
-  "key",
-  "type",
-] as const;
+export const CALLS = ["size", "visibility", "motion", "press", "drag", "lift", "key"] as const;
 type Call = (typeof CALLS)[number];
 type Driver = Pick<Sky, Call | "dispose">;
 
 export type ToWorker =
   { t: "init"; canvas: OffscreenCanvas; opts: Opts } | { t: Call; a: unknown[] };
-export type FromWorker = { t: "hud"; h: Hud } | { t: "shown" } | { t: "fail" };
+export type FromWorker = { t: "shot"; s: string } | { t: "shown" } | { t: "fail" };
 
 const TAP_MS = 260;
 const TAP_PX = 8;
@@ -55,7 +46,7 @@ export function mount(canvas: HTMLCanvasElement, sink: Sink, opts: Opts) {
     worker.postMessage({ t: "init", canvas: off, opts } satisfies ToWorker, [off]);
     worker.onmessage = (e: MessageEvent<FromWorker>) => {
       const d = e.data;
-      if (d.t === "hud") sink.hud(d.h);
+      if (d.t === "shot") sink.shot(d.s);
       else if (d.t === "shown") sink.shown();
       else fail();
     };
@@ -73,8 +64,9 @@ export function mount(canvas: HTMLCanvasElement, sink: Sink, opts: Opts) {
     const { Sky } = await import("./sky");
     const s = new Sky(canvas, opts);
     if (import.meta.env.DEV && params.has("debug")) Object.assign(window, { sky: s });
-    s.onHud = sink.hud;
+    s.onShot = sink.shot;
     s.onShown = sink.shown;
+    s.onFail = fail;
     const lost = (e: Event) => {
       e.preventDefault();
       fail();
@@ -100,31 +92,9 @@ export function mount(canvas: HTMLCanvasElement, sink: Sink, opts: Opts) {
     let downY = 0;
     let downT = 0;
     const show = () => d.visibility(onScreen && !document.hidden);
-    // TYPE
-    // title and hud rects, so the sky thins its tone behind them
-    const blocks = canvas.closest("[data-cv]")?.querySelectorAll<HTMLElement>(".cv-title, .cv-hud");
-    const type = () => {
-      const b: number[] = [];
-      blocks?.forEach((el, i) => {
-        if (i > 1) return;
-        const r = el.getBoundingClientRect();
-        b.push(
-          r.left - rect.left,
-          rect.bottom - r.bottom,
-          r.right - rect.left,
-          rect.bottom - r.top,
-        );
-      });
-      while (b.length < 8) b.push(0);
-      d.type(b);
-    };
     const ro = new ResizeObserver(() => {
       rect = canvas.getBoundingClientRect();
       d.size(canvas.clientWidth, canvas.clientHeight, devicePixelRatio || 1);
-      type();
-    });
-    document.fonts?.ready.then(() => {
-      if (!dead) type();
     });
     ro.observe(canvas);
     const io = new IntersectionObserver(([e]) => {

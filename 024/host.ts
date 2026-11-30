@@ -75,6 +75,7 @@ export function mount(canvas: HTMLCanvasElement, sink: Sink, opts: Opts) {
     if (import.meta.env.DEV && params.has("debug")) Object.assign(window, { nest: s });
     s.onHud = sink.hud;
     s.onShown = sink.shown;
+    s.onFail = fail;
     const lost = (e: Event) => {
       e.preventDefault();
       fail();

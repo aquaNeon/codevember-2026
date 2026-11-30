@@ -6,7 +6,7 @@
     <title>Pendulum · Codevember 018</title>
     <meta
       name="description"
-      content="A cloudy quartz pendulum swinging in the sun over a plaster wall, scattering a little light and the odd faint rainbow. Codevember day 18."
+      content="An old crystal drop on a slack silver chain in front of a sunlit plaster wall, scattering small rainbows. Codevember day 18."
     />
     <link
       rel="preload"
@@ -40,6 +40,10 @@
       .cv-figure canvas:focus-visible {
         outline: 1px solid var(--ink);
         outline-offset: -8px;
+      }
+      .acts {
+        display: flex;
+        gap: 8px;
       }
       .fig {
         position: fixed;
@@ -87,24 +91,6 @@
         height: 68%;
         translate: -62% 0;
       }
-      .still i {
-        position: absolute;
-        width: 26px;
-        height: 9px;
-        border-radius: 5px;
-        background: linear-gradient(
-          90deg,
-          transparent,
-          #ff5a4a 15%,
-          #ffc23a 35%,
-          #6ad46a 52%,
-          #3cc0e8 68%,
-          #6a5cf0 85%,
-          transparent
-        );
-        opacity: 0.3;
-        filter: blur(1.5px);
-      }
       @media (max-width: 640px) {
         .fig {
           display: none;
@@ -124,59 +110,68 @@
         <canvas
           data-cv-canvas
           tabindex="0"
-          aria-label="A cloudy quartz point on a silver chain in front of a sunlit plaster wall, scattering a soft glow and a faint rainbow or two. Drag it and let go to swing it, throw it hard to send it over the top, tap to spin it. Arrow keys push it, Enter spins it."
+          aria-label="An old crystal drop on a silver chain in front of a sunlit plaster wall, scattering bright patches and small rainbows. Lift it and the chain goes slack, let go and it drops, throw it hard to send it over the top, tap to turn it. Arrow keys push it, Enter drops it, Space spins it."
         ></canvas>
         <div
           class="still"
           role="img"
-          aria-label="A cloudy quartz pendulum on a chain and its shadow on a sunlit wall"
+          aria-label="A crystal drop on a chain and its shadow on a sunlit wall"
         >
           <svg viewBox="0 0 160 300" aria-hidden="true">
-            <line
-              x1="56"
-              y1="0"
-              x2="56"
-              y2="236"
-              stroke="#3a3936"
-              stroke-width="0.5"
-              opacity="0.35"
-            />
-            <path d="M48 236 L64 236 L66 246 L56 290 L46 246 Z" fill="#3a3936" opacity="0.4" />
-            <line x1="100" y1="0" x2="100" y2="186" stroke="#9a9a9c" stroke-width="0.7" />
-            <circle cx="100" cy="188.5" r="2.5" fill="none" stroke="#9a9a9c" stroke-width="0.8" />
+            <defs>
+              <linearGradient id="drop" x1="0.3" y1="0" x2="0.7" y2="1">
+                <stop offset="0" stop-color="#a9aea9" />
+                <stop offset="0.45" stop-color="#d5d8d2" />
+                <stop offset="1" stop-color="#e6e6df" />
+              </linearGradient>
+            </defs>
+            <path d="M70 0 L66 234" stroke="#3a3936" stroke-width="0.8" opacity="0.28" />
             <path
-              d="M94 191 L106 191 L111 196 L111 203 L100 246 L89 203 L89 196 Z"
-              fill="#eeeae4"
-              stroke="#fff"
+              d="M64 232 L48 264 L50 273 L64 290 L78 273 L80 264 Z"
+              fill="#3a3936"
+              opacity="0.3"
+            />
+            <path
+              d="M58 262 l6 -3 l3 7 l-7 2 z M69 258 l5 4 l-3 6 l-4 -4 z M84 280 l4 2 l-2 8 l-3 -2 z"
+              fill="#fbf3e4"
+            />
+            <path d="M100 0 V200" stroke="#8d8d90" stroke-width="1" stroke-dasharray="2 0.8" />
+            <circle cx="100" cy="202" r="2" fill="none" stroke="#8d8d90" stroke-width="0.8" />
+            <path
+              d="M97 204 H103 L120 240 L117 249 L100 268 L83 249 L80 240 Z"
+              fill="url(#drop)"
+              stroke="#6f746f"
               stroke-width="0.6"
             />
             <path
-              d="M100 191 L100 246 M89 203 L111 203 M94 191 L89 196 M106 191 L111 196"
-              stroke="#fff"
-              stroke-width="0.5"
+              d="M97 204 L92 226 L80 240 L91 243 L83 249 L100 268 L117 249 L109 243 L120 240 L108 226 L103 204 M92 226 L100 238 L108 226 L100 212 Z M100 238 L91 243 L100 252 L109 243 Z"
+              fill="none"
+              stroke="#8f948e"
+              stroke-width="0.4"
             />
-            <path d="M89 203 L96 203 L100 246 Z" fill="#c9c5be" />
-            <path d="M104 203 L111 203 L100 246 Z" fill="#dad6cf" />
+            <path d="M92 226 L100 238 L108 226 L100 212 Z" fill="#fff" opacity="0.35" />
+            <path d="M91 243 L100 252 L100 268 L83 249 Z" fill="#6f7570" opacity="0.45" />
           </svg>
-          <i style="left: 40%; top: 55%; rotate: -30deg"></i>
-          <i style="left: 61%; top: 53%; rotate: 12deg; width: 18px"></i>
         </div>
       </div>
 
-      <p class="fig mono">Fig. 18<br />Rock quartz, 52 mm</p>
+      <p class="fig mono">Fig. 18<br />Old crystal, 64 mm</p>
 
       <section class="cv-title">
         <span class="mono">No. 18</span>
         <h1>Pendulum<em>.</em></h1>
         <p>
-          <em>A stone in the sun, swinging.</em> Drag the crystal and let it go, throw it hard and
-          it loops. Tap to set it turning.
+          <em>A crystal in the sun, swinging.</em> Lift it and the chain goes slack, let go and it
+          drops. Throw it hard and it loops, spin it and the light flies.
         </p>
       </section>
 
       <aside class="cv-hud mono">
-        <span data-cv-hint>Drag the crystal, let go</span>
-        <button type="button" class="cv-btn" data-cv-spin>Spin</button>
+        <span data-cv-hint>Lift the crystal, let go</span>
+        <span class="acts">
+          <button type="button" class="cv-btn" data-cv-drop>Drop</button>
+          <button type="button" class="cv-btn" data-cv-spin>Spin</button>
+        </span>
       </aside>
     </main>
     <script type="module" src="./main.ts"></script>

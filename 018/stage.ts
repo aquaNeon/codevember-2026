@@ -6,14 +6,15 @@ const TAP_PX = 6;
 const KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", " "]);
 
 export type ToWorker =
-  | { t: "init"; canvas: OffscreenCanvas; reduced: boolean }
+  | { t: "init"; canvas: OffscreenCanvas; reduced: boolean; lite: boolean }
   | { t: "size"; w: number; h: number; dpr: number }
   | { t: "show"; v: boolean }
   | { t: "motion"; v: boolean }
   | { t: "down"; x: number; y: number; ms: number }
   | { t: "move"; x: number; y: number; ms: number }
-  | { t: "up"; x: number; tap: boolean; ms: number }
+  | { t: "up"; x: number; y: number; tap: boolean; ms: number }
   | { t: "key"; k: string }
+  | { t: "drop" }
   | { t: "spin" }
   | { t: "dispose" };
 
@@ -38,7 +39,7 @@ export class Stage {
     private post: (m: ToWorker) => void,
   ) {}
 
-  static async create(canvas: HTMLCanvasElement) {
+  static async create(canvas: HTMLCanvasElement, lite: boolean) {
     const mq = matchMedia("(prefers-reduced-motion: reduce)");
     let stage: Stage;
     if ("transferControlToOffscreen" in canvas && "OffscreenCanvas" in window) {
@@ -47,14 +48,16 @@ export class Stage {
       stage = new Stage(canvas, (m) => worker.postMessage(m));
       worker.onmessage = (e: MessageEvent<FromWorker>) => stage.hear(e.data);
       worker.onerror = () => stage.hear({ t: "lost" });
-      worker.postMessage({ t: "init", canvas: off, reduced: mq.matches } satisfies ToWorker, [off]);
+      worker.postMessage({ t: "init", canvas: off, reduced: mq.matches, lite } satisfies ToWorker, [
+        off,
+      ]);
       stage.cleanups.push(() => setTimeout(() => worker.terminate(), 1000));
     } else {
       const [{ Pendulum }, { apply }] = await Promise.all([
         import("./pendulum"),
         import("./apply"),
       ]);
-      const p = new Pendulum(canvas, mq.matches);
+      const p = new Pendulum(canvas, mq.matches, lite);
       stage = new Stage(canvas, (m) => apply(p, m));
       p.onShown = () => stage.onShown();
       p.onLost = () => stage.onLost();
@@ -65,6 +68,10 @@ export class Stage {
 
   spin() {
     this.post({ t: "spin" });
+  }
+
+  drop() {
+    this.post({ t: "drop" });
   }
 
   private hear(m: FromWorker) {
@@ -138,7 +145,8 @@ export class Stage {
     const tap =
       performance.now() - this.downT < TAP_MS &&
       Math.hypot(e.clientX - this.downX, e.clientY - this.downY) < TAP_PX;
-    this.post({ t: "up", x: e.clientX - this.left, tap, ms: e.timeStamp });
+    const x = e.clientX - this.left;
+    this.post({ t: "up", x, y: e.clientY - this.top, tap, ms: e.timeStamp });
   };
 
   private key = (e: KeyboardEvent) => {

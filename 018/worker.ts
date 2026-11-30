@@ -12,7 +12,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   if (m.t === "init") {
     try {
-      p = new Pendulum(m.canvas, m.reduced);
+      p = new Pendulum(m.canvas, m.reduced, m.lite);
     } catch {
       send({ t: "lost" });
       return;

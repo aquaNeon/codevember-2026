@@ -18,6 +18,8 @@ export const HEAD_STRIDE = 14;
 export const SEED_STRIDE = 10;
 
 const GOLDEN = 2.399963;
+const BLOOM_D = 3.4; // change how long a flower stays open
+const FACE = 0.75; // change how far open flowers turn outward
 const NUT_DAYS = 1.5;
 export const NUT_MAX_D = 0.9;
 const KIND_ROSETTE = 0;
@@ -67,6 +69,7 @@ export class Plant {
   private bNode = new Uint8Array(MAX_BRANCH);
   private bLen = new Float32Array(MAX_BRANCH);
   private bAngle = new Float32Array(MAX_BRANCH);
+  private bGive = new Float32Array(MAX_BRANCH);
   private bBirth = new Float32Array(MAX_BRANCH);
   private bShown = new Float32Array(MAX_BRANCH);
 
@@ -104,6 +107,12 @@ export class Plant {
   seedN = 0;
   flying = 0;
   loose = 0;
+
+  // FOLLOW-THROUGH
+  // branch and pedicel bend behind the stem, x z each; wind direction for the gust wave
+  lag = new Float32Array(4);
+  windX = 1;
+  windZ = 0;
   private shook = 0;
   branchN = 0;
   twigN = 0;
@@ -223,6 +232,7 @@ export class Plant {
       const f = b / (P - 1);
       this.bNode[b] = k;
       this.bLen[b] = (0.44 - 0.3 * f) * (0.85 + 0.3 * rnd());
+      this.bGive[b] = (Math.sin(b * 12.9) + 1) / 2;
       this.bAngle[b] = 0.62 + 0.3 * rnd();
       this.bBirth[b] = this.nBirth[k] + 1.2;
       this.hKind[h] = 1;
@@ -317,7 +327,7 @@ export class Plant {
     this.stem(g, sx, sz);
     this.leafs(g);
     this.branches(g, sx, sz, t, wind);
-    this.flowers(g);
+    this.flowers(g, t, wind);
   }
 
   private stem(g: number, sx: number, sz: number) {
@@ -355,10 +365,11 @@ export class Plant {
       const fm = m / H;
       const zone = smooth(zoneA, H, m);
       const sw = fm ** 1.4 * swayOn;
+      const whip = 0.7 * smooth(0.45, 1, fm) * swayOn;
       const lean = 0.02 + 0.07 * fm;
       tilt(
-        this.leanX * lean + nx * zone * zone + sx * sw,
-        this.leanZ * lean + nz * zone * zone + sz * sw,
+        this.leanX * lean + nx * zone * zone + sx * sw + this.lag[0] * whip,
+        this.leanZ * lean + nz * zone * zone + sz * sw + this.lag[1] * whip,
       );
       x += dX * ds;
       y += dY * ds;
@@ -584,9 +595,13 @@ export class Plant {
       const hl = Math.hypot(d0x, d0z) || 1;
       hx = d0x / hl;
       hz = d0z / hl;
-      const flut = wind * 0.12 * Math.sin(t * 5.1 + b * 1.7);
-      const swx = sx * fh ** 1.4 * 1.15 + flut * hz;
-      const swz = sz * fh ** 1.4 * 1.15 - flut * hx;
+      const wave = (bx - this.ox) * this.windX + (bz - this.oz) * this.windZ;
+      const flut =
+        wind *
+        (0.22 * Math.sin(t * 2.7 - wave * 11 + b * 0.5) + 0.08 * Math.sin(t * 6.1 + b * 1.7));
+      const give = 0.75 + 0.5 * this.bGive[b];
+      const swx = sx * fh ** 1.4 * 1.15 + this.lag[0] * give + flut * this.windX;
+      const swz = sz * fh ** 1.4 * 1.15 + this.lag[1] * give + flut * this.windZ;
       const ds = len / (SPINE_N - 1);
       let x = bx;
       let y = by;
@@ -648,7 +663,11 @@ export class Plant {
       const hl = Math.hypot(d0x, d0z) || 1;
       const hx = d0x / hl;
       const hz = d0z / hl;
-      const flut = wind * 0.2 * Math.sin(t * 7.3 + i * 2.3);
+      const wave = (bx - this.ox) * this.windX + (bz - this.oz) * this.windZ;
+      const flut =
+        wind * (0.3 * Math.sin(t * 3.4 - wave * 14 + i * 0.4) + 0.14 * Math.sin(t * 7.3 + i * 2.3));
+      const swx = this.lag[2] + flut * this.windX;
+      const swz = this.lag[3] + flut * this.windZ;
       const ds = len / (TWIG_N - 1);
       let x = bx;
       let y = by;
@@ -661,7 +680,8 @@ export class Plant {
         sp[o + 2] = z;
         sp[o + 3] = len > 0.001 ? 0.0009 * (1 - 0.3 * q) : 0;
         const phi = phi0 * (1 - 0.6 * ((j + 0.5) / (TWIG_N - 1)));
-        tilt(hx * phi + flut * hz, hz * phi - flut * hx);
+        const qm = (j + 0.5) / (TWIG_N - 1);
+        tilt(hx * phi + swx * qm, hz * phi + swz * qm);
         x += dX * ds;
         y += dY * ds;
         z += dZ * ds;
@@ -672,11 +692,14 @@ export class Plant {
 
   // HEADS
   // bud, a day in flower, closed while ripening, then a puff
-  private flowers(g: number) {
+  private flowers(g: number, t: number, wind: number) {
     const D = this.headData;
     let n = 0;
     let open = 0;
     let top = this.top;
+    const tip = (SPINE_N - 1) * 4;
+    const cx = this.spine[tip];
+    const cz = this.spine[tip + 2];
     for (let h = 0; h < this.heads; h++) {
       this.hPuff[h] = 0;
       const grow = ease((g - this.hBirth[h]) / 5);
@@ -688,18 +711,27 @@ export class Plant {
       if (kind === 0) this.atRow(0, SPINE_N, 1);
       else if (kind === 1) this.atRow(1 + ref, SPINE_N, 1);
       else this.atRow(TWIG_ROW + ref, TWIG_N, 1);
-      let ax = this.tx;
+      const bob = wind * (0.35 * Math.sin(t * 4.3 + h * 2.1) + 0.2 * Math.sin(t * 8.7 + h * 1.3));
+      let ax = this.tx + this.lag[2] * 0.8 + bob * this.windX;
       let ay = this.ty + 0.35;
-      let az = this.tz;
+      let az = this.tz + this.lag[3] * 0.8 + bob * this.windZ;
+      const o = this.hOpen[h];
+      const op = spring((g - o) / 0.9) * (1 - ease((g - o - BLOOM_D) / 0.7));
+      // FACE
+      // an open head turns out from the stem, so the crown shows its faces
+      const face = FACE * op;
+      const rx = this.px - cx;
+      const rz = this.pz - cz;
+      const rl = Math.hypot(rx, rz) + 0.02;
+      ax += (rx / rl) * face;
+      az += (rz / rl) * face;
       const al = Math.hypot(ax, ay, az) || 1;
       ax /= al;
       ay /= al;
       az /= al;
-      const o = this.hOpen[h];
-      const op = ease((g - o) / 0.4) * (1 - ease((g - o - 2.2) / 0.6));
-      const mat = ease((g - o - 2.6) / 3);
+      const mat = ease((g - o - BLOOM_D - 0.4) / 3);
       const puff = ease((g - o - 7) / 1.5);
-      const dryH = ease((g - o - 4.5) / 3);
+      const dryH = ease((g - o - BLOOM_D - 2) / 3);
       if (op > 0.5) open++;
       const sz = this.hSize[h] * (0.25 + 0.75 * grow);
       const k = n++ * HEAD_STRIDE;
@@ -779,9 +811,15 @@ export class Plant {
           const p = s * GOLDEN + this.hSeed[h] * 6.283;
           const cp = Math.cos(p) * st;
           const sp = Math.sin(p) * st;
-          const dx = ax * ct + ux * cp + vx * sp;
-          const dy = ay * ct + vy * sp;
-          const dz = az * ct + uz * cp + vz * sp;
+          const fl =
+            puff * (breeze * 0.16 + gust * 0.6) * (0.6 + 0.4 * Math.sin(t * (5 + (s % 5)) + j));
+          let dx = ax * ct + ux * cp + vx * sp + wx * fl;
+          let dy = ay * ct + vy * sp;
+          let dz = az * ct + uz * cp + vz * sp + wz * fl;
+          const dl = Math.hypot(dx, dy, dz) || 1;
+          dx /= dl;
+          dy /= dl;
+          dz /= dl;
           this.sPos[j3] = cx;
           this.sPos[j3 + 1] = cy;
           this.sPos[j3 + 2] = cz;
@@ -1041,6 +1079,14 @@ function dropOf(e: number, d: number) {
 function ease(x: number) {
   const t = x < 0 ? 0 : x > 1 ? 1 : x;
   return t * t * (3 - 2 * t);
+}
+
+// SPRING
+// opens past full, then settles
+function spring(x: number) {
+  if (x <= 0) return 0;
+  if (x >= 2) return 1;
+  return 1 - Math.exp(-4.2 * x) * Math.cos(4.6 * x) * (1 - x / 2);
 }
 
 function smooth(a: number, b: number, x: number) {

@@ -9,6 +9,12 @@ const scope = self as unknown as DedicatedWorkerGlobalScope;
 const send = (msg: FromWorker) => scope.postMessage(msg);
 let nest: Nest | null = null;
 
+const fail = () => {
+  nest?.dispose();
+  nest = null;
+  send({ t: "fail" });
+};
+
 scope.onmessage = (e: MessageEvent<ToWorker>) => {
   const d = e.data;
   if (d.t === "init") {
@@ -20,11 +26,10 @@ scope.onmessage = (e: MessageEvent<ToWorker>) => {
     }
     nest.onHud = (h) => send({ t: "hud", h });
     nest.onShown = () => send({ t: "shown" });
+    nest.onFail = fail;
     d.canvas.addEventListener("webglcontextlost", (ev) => {
       ev.preventDefault();
-      nest?.dispose();
-      nest = null;
-      send({ t: "fail" });
+      fail();
     });
     return;
   }

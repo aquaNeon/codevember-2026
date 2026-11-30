@@ -1,7 +1,6 @@
 import { SEG, SHAPE_GLSL, TIGHT } from "./form";
 
-const HEAD = `#version 300 es
-precision highp float;
+const HEAD = `precision highp float;
 precision highp int;
 `;
 
@@ -28,7 +27,7 @@ float vn3(vec3 x) {
 const LIGHT = `
 uniform vec3  uKey;
 uniform vec3  uBack;
-uniform vec3  uEye;
+uniform vec3  cameraPosition;
 uniform mat4  uLight;
 uniform highp sampler2DShadow uShadow;
 uniform float uShadowPx;
@@ -63,15 +62,16 @@ vec3 tone(vec3 c) {
 
 // BLADES
 // one ribbon per blade along its surface path; eases in to uBuild, then settles tight
-export const BLADE_VS = (defs: string) => `${HEAD}${defs}
-layout(location = 0) in vec2 aMesh;
-layout(location = 1) in vec4 aA;
-layout(location = 2) in vec4 aB;
-layout(location = 3) in vec4 aC;
-layout(location = 4) in vec4 aD;
+export const BLADE_VS = `${HEAD}
+in vec2 position;
+in vec4 aA;
+in vec4 aB;
+in vec4 aC;
+in vec4 aD;
 
-uniform mat4  uViewProj;
-uniform mat4  uModel;
+uniform mat4  projectionMatrix;
+uniform mat4  viewMatrix;
+uniform mat4  modelMatrix;
 uniform float uBuild;
 uniform float uAge;
 uniform float uWin;
@@ -177,7 +177,7 @@ void main() {
     ? sign(aA.x + aA.z * 0.5 - DOOR_S + 1e-4)
     : sign(wrapPi(aA.y + aA.w * 0.5 - DOOR_PH) + 1e-4);
   int fl = int(aC.y + 0.5);
-  float m = aMesh.x;
+  float m = position.x;
   bool loops = (fl & 1) != 0;
   float uu = loops ? (m < 0.78 ? m / 0.78 * 0.86 : 0.86 + (m - 0.78) / 0.22 * 0.14) : m;
   // FIXED VERTICES
@@ -214,15 +214,15 @@ void main() {
 
   float tip = pow(clamp((gH - u) / 0.07, 0.0, 1.0), 0.6);
   float width = aB.y * tip * mix(0.75, 1.0, clamp(u / 0.03, 0.0, 1.0));
-  P += Wd * aMesh.y * width * 0.5;
+  P += Wd * position.y * width * 0.5;
 
-  vec4 w = uModel * vec4(P, 1.0);
+  vec4 w = modelMatrix * vec4(P, 1.0);
   vPos = w.xyz;
-  mat3 R = mat3(uModel);
+  mat3 R = mat3(modelMatrix);
   vN = R * n;
   vT = R * T;
   vNs = R * ns;
-  vUv = vec2(u, aMesh.y);
+  vUv = vec2(u, position.y);
   vAo = sstep(-0.05, 0.01, aB.x);
   vOver = over;
   float green = b < 0.0 ? 0.0 : 1.0 - clamp((uAge - b) / 1.5, 0.0, 1.0);
@@ -233,10 +233,10 @@ void main() {
   float dry = sstep(dt, dt + 0.23, uDry);
   green *= 1.0 - dry * (1.0 - 0.6 * fract(aB.z * 91.0) * fract(aB.z * 91.0));
   vK = vec4(aB.z, green, aC.w, aC.y);
-  gl_Position = grow <= 0.0 ? vec4(0.0, 0.0, -2.0, 1.0) : uViewProj * w;
+  gl_Position = grow <= 0.0 ? vec4(0.0, 0.0, -2.0, 1.0) : projectionMatrix * (viewMatrix * w);
 }`;
 
-export const BLADE_FS = (defs: string) => `${HEAD}${defs}
+export const BLADE_FS = `${HEAD}
 in vec3 vPos;
 in vec3 vN;
 in vec3 vT;
@@ -294,7 +294,7 @@ void main() {
   base = pow(base, vec3(2.2));
 
   // LIGHT
-  vec3 V = normalize(uEye - vPos);
+  vec3 V = normalize(cameraPosition - vPos);
   vec3 n = normalize(vN);
   if (dot(n, V) < 0.0) n = -n;
   vec3 ns = normalize(vNs);
@@ -328,9 +328,10 @@ void main() {
 
 // STEM
 // a thin bare stem the nest hangs from: a bezier, round, with a few nodes
-export const STEM_VS = (defs: string) => `${HEAD}${defs}
-layout(location = 0) in vec2 aMesh;
-uniform mat4 uViewProj;
+export const STEM_VS = `${HEAD}
+in vec2 position;
+uniform mat4 projectionMatrix;
+uniform mat4 viewMatrix;
 uniform vec3 uStem[4];
 out vec3 vPos;
 out vec3 vN;
@@ -340,8 +341,8 @@ vec3 bez(float t) {
   return u * u * u * uStem[0] + 3.0 * u * u * t * uStem[1] + 3.0 * u * t * t * uStem[2] + t * t * t * uStem[3];
 }
 void main() {
-  float t = aMesh.x;
-  float ph = aMesh.y;
+  float t = position.x;
+  float ph = position.y;
   vec3 P = bez(t);
   vec3 T = normalize(bez(min(t + 0.01, 1.0)) - bez(max(t - 0.01, 0.0)));
   vec3 S = normalize(cross(T, vec3(0.0, 0.0, 1.0)));
@@ -352,10 +353,10 @@ void main() {
   vPos = P + n * r;
   vN = n;
   vUv = vec2(t, ph);
-  gl_Position = uViewProj * vec4(vPos, 1.0);
+  gl_Position = projectionMatrix * (viewMatrix * vec4(vPos, 1.0));
 }`;
 
-export const STEM_FS = (defs: string) => `${HEAD}${defs}
+export const STEM_FS = `${HEAD}
 in vec3 vPos;
 in vec3 vN;
 in vec2 vUv;
@@ -373,7 +374,7 @@ void main() {
   float node = exp(-pow(fract(vUv.x * 5.0 + 0.3) - 0.5, 2.0) / 0.0004);
   base *= 1.0 - 0.35 * node;
   base = pow(base, vec3(2.2));
-  vec3 V = normalize(uEye - vPos);
+  vec3 V = normalize(cameraPosition - vPos);
   float sh = shadowAt(vPos, n, 1.5);
   float diff = clamp(dot(n, uKey) * 0.8 + 0.2, 0.0, 1.0);
   vec3 H = normalize(uKey + V);
@@ -385,15 +386,15 @@ void main() {
 // WALL
 // warm plaster: key pool and the nest's shadow from a blurred low-res coverage map
 export const WALL_VS = `${HEAD}
-uniform mat4 uViewProj;
-uniform vec4 uWall;
-uniform float uWallZ;
+in vec2 position;
+uniform mat4 projectionMatrix;
+uniform mat4 viewMatrix;
+uniform mat4 modelMatrix;
 out vec3 vPos;
 void main() {
-  vec2 c = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 0.5;
-  vec2 p = mix(uWall.xy, uWall.zw, c * 2.0);
-  vPos = vec3(p, uWallZ);
-  gl_Position = uViewProj * vec4(vPos, 1.0);
+  vec4 w = modelMatrix * vec4(position, 0.0, 1.0);
+  vPos = w.xyz;
+  gl_Position = projectionMatrix * (viewMatrix * w);
 }`;
 
 export const WALL_FS = `${HEAD}
@@ -420,9 +421,9 @@ void main() {
 // SOFTEN
 // a separable gaussian over the coverage map
 export const FULL_VS = `${HEAD}
+in vec2 position;
 void main() {
-  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
-  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+  gl_Position = vec4(position * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
 export const BLUR_FS = `${HEAD}

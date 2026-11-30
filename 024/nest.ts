@@ -1,9 +1,38 @@
 // NEST
 // no DOM, so it runs in a worker or inline; weaving is a pure function of the clock
 
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Camera,
+  DepthTexture,
+  DoubleSide,
+  GLSL3,
+  Group,
+  InstancedBufferGeometry,
+  InstancedInterleavedBuffer,
+  InterleavedBufferAttribute,
+  LessEqualCompare,
+  LinearFilter,
+  Matrix4,
+  Mesh,
+  NearestFilter,
+  NoBlending,
+  OrthographicCamera,
+  PerspectiveCamera,
+  RawShaderMaterial,
+  RedFormat,
+  Scene,
+  UnsignedIntType,
+  Vector2,
+  Vector3,
+  WebGLRenderTarget,
+  WebGLRenderer,
+  type IUniform,
+  type ShaderMaterialParameters,
+} from "three";
 import { FINE_SEG, Form, SEG, STRIDE, TOP_Y, WIN } from "./form";
-import { busy, finish, pass, raf, software, unraf, type Opts, type Pass } from "./gl";
-import { cross3, mul, norm3, ortho, persp, spin, v3, view } from "./math";
+import { raf, software, unraf, type Opts } from "./gl";
 import {
   BLADE_FS,
   BLADE_VS,
@@ -23,10 +52,22 @@ const COV_PX = 256;
 const SHADOW_R = 1.75;
 const STEM_SEG = 40;
 const STEM_SIDES = 8;
-const FOV_TAN = Math.tan((13 * Math.PI) / 180);
+const FOV_DEG = 26;
+const FOV_TAN = Math.tan((FOV_DEG * Math.PI) / 360);
 const TAU = Math.PI * 2;
 const WALL_Z = -0.74;
 const PIVOT_Y = TOP_Y;
+
+// LAYERS
+// one scene, a mesh per pass sharing geometry: lit, shadow depth, wall coverage
+const LIT = 0;
+const DEPTH = 1;
+const COVER = 2;
+const OFFSET = { polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 3 };
+const NO_DEPTH = { depthTest: false, depthWrite: false };
+const BLACK = 0x000000;
+
+type U = Record<string, IUniform>;
 
 // CLOCK
 // one cycle: the ring alone, the weaving, the finished nest held, then pulled apart
@@ -73,41 +114,31 @@ const STAGES = ["Ring", "Shoulder", "Chamber", "Belly", "Doorway", "Finished", "
 export class Nest {
   onShown: () => void = () => {};
   onHud: (h: Hud) => void = () => {};
+  onFail: () => void = () => {};
 
-  private gl: WebGL2RenderingContext;
-  private parallel: boolean;
-  private progs: Pass[];
-  private bladeP: Pass;
-  private bladeS: Pass;
-  private stemP: Pass;
-  private stemS: Pass;
-  private wallP: Pass;
-  private blurP: Pass;
-  private copyP: Pass;
+  private renderer: WebGLRenderer;
+  private scene = new Scene();
+  private post = new Scene();
+  private pivot = new Group();
+  private wall: Mesh;
+  private quad: Mesh;
+  private camera = new PerspectiveCamera(FOV_DEG, 1, 1, 10);
+  private light = new OrthographicCamera(-SHADOW_R, SHADOW_R, SHADOW_R, -SHADOW_R, 0.5, 12);
+  private flat = new Camera();
+  private geos: BufferGeometry[] = [];
+  private mats: RawShaderMaterial[] = [];
+  private fineGeo: InstancedBufferGeometry;
+  private blur: RawShaderMaterial;
+  private copy: RawShaderMaterial;
+  private shadow: WebGLRenderTarget;
+  private covA: WebGLRenderTarget;
+  private covB: WebGLRenderTarget;
+  private main: WebGLRenderTarget;
   private linked = false;
 
   private form = new Form();
-  private vaos: WebGLVertexArrayObject[] = [];
-  private bufs: WebGLBuffer[] = [];
-  private texs: WebGLTexture[] = [];
-  private fbos: WebGLFramebuffer[] = [];
-  private coarseVao: WebGLVertexArrayObject;
-  private coarseIdx: number;
-  private fineVao: WebGLVertexArrayObject;
-  private fineIdx: number;
   private lod = 1;
-  private stemVao: WebGLVertexArrayObject;
-  private stemIdx: number;
-  private shadowFbo: WebGLFramebuffer;
-  private shadowTex: WebGLTexture;
-  private covA: { tex: WebGLTexture; fbo: WebGLFramebuffer };
-  private covB: { tex: WebGLTexture; fbo: WebGLFramebuffer };
-  private msFbo: WebGLFramebuffer | null = null;
-  private msColor: WebGLRenderbuffer | null = null;
-  private msDepth: WebGLRenderbuffer | null = null;
-  private samples = SAMPLES;
   private hq: boolean;
-  private flat: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null = null;
 
   // CLOCK
   private k: number;
@@ -136,40 +167,29 @@ export class Nest {
   private hoverX = -1;
   private hoverY = -1;
 
-  // VIEW
-  private model = new Float32Array(16);
-  private camVP = new Float32Array(16);
-  private lightVP = new Float32Array(16);
-  private tmpA = new Float32Array(16);
-  private tmpB = new Float32Array(16);
-  private eye = v3();
-  private right = v3();
-  private up = v3();
-  private fwd = v3();
-  private keyL = v3();
-  private back = v3();
-  private lEye = v3();
-  private lR = v3();
-  private lU = v3();
-  private lF = v3();
-  private worldUp = v3(0, 1, 0);
-  private wallRect = new Float32Array(4);
-  private stem = new Float32Array([
-    -1.05,
-    3.7,
-    -0.12,
-    -0.55,
-    2.75,
-    0.02,
-    -0.06,
-    1.8,
-    0.03,
-    -0.02,
-    TOP_Y - 0.1,
-    0,
-  ]);
-  private tint = new Float32Array(3);
-  private pool = new Float32Array(2);
+  // UNIFORMS
+  // shared by every pass that declares them
+  private keyL = new Vector3(0.78, 0.42, 0.5).normalize();
+  private u = {
+    uBuild: { value: 0 },
+    uAge: { value: 0 },
+    uDry: { value: 0 },
+    uWin: { value: WIN },
+    uWind: { value: this.wind },
+    uKey: { value: this.keyL },
+    uBack: { value: new Vector3(-0.7, 0.25, -0.66).normalize() },
+    uLight: { value: new Matrix4() },
+    uShadow: { value: null as DepthTexture | null },
+    uShadowPx: { value: 1 / SHADOW_PX },
+    uStem: {
+      value: [
+        new Vector3(-1.05, 3.7, -0.12),
+        new Vector3(-0.55, 2.75, 0.02),
+        new Vector3(-0.06, 1.8, 0.03),
+        new Vector3(-0.02, TOP_Y - 0.1, 0),
+      ],
+    },
+  };
 
   private raf = 0;
   private last = 0;
@@ -190,10 +210,7 @@ export class Nest {
   private hudAt = 0;
   private hud: Hud = { blades: 0, metres: 0, stage: "Ring", resting: false };
 
-  constructor(
-    private canvas: HTMLCanvasElement | OffscreenCanvas,
-    opts: Opts,
-  ) {
+  constructor(canvas: HTMLCanvasElement | OffscreenCanvas, opts: Opts) {
     this.reduced = opts.reducedMotion;
     this.hold = opts.hold;
     this.hq = opts.hq;
@@ -214,159 +231,200 @@ export class Nest {
       gl.getExtension("WEBGL_lose_context")?.loseContext();
       throw new Error("software gl");
     }
-    this.gl = gl;
+    const r = new WebGLRenderer({ canvas, context: gl, depth: false, stencil: false });
+    r.debug.checkShaderErrors = import.meta.env.DEV;
+    r.autoClear = false;
+    r.sortObjects = false;
+    r.setPixelRatio(1);
+    r.setClearColor(BLACK, 1);
+    this.renderer = r;
 
-    // PROGRAMS
-    // all start compiling at once and are polled, never waited on
-    this.parallel = !!gl.getExtension("KHR_parallel_shader_compile");
-    const SH = "#define SHADOW\n";
-    this.bladeP = pass(gl, BLADE_FS(""), BLADE_VS(""));
-    this.bladeS = pass(gl, BLADE_FS(SH), BLADE_VS(SH));
-    this.stemP = pass(gl, STEM_FS(""), STEM_VS(""));
-    this.stemS = pass(gl, STEM_FS(SH), STEM_VS(SH));
-    this.wallP = pass(gl, WALL_FS, WALL_VS);
-    this.blurP = pass(gl, BLUR_FS, FULL_VS);
-    this.copyP = pass(gl, COPY_FS, FULL_VS);
-    this.progs = [
-      this.bladeP,
-      this.bladeS,
-      this.stemP,
-      this.stemS,
-      this.wallP,
-      this.blurP,
-      this.copyP,
-    ];
+    // TARGETS
+    // shadow depth with hardware compare; coverage is the nest seen from the key
+    const depth = new DepthTexture(SHADOW_PX, SHADOW_PX, UnsignedIntType);
+    depth.compareFunction = LessEqualCompare;
+    depth.minFilter = LinearFilter;
+    depth.magFilter = LinearFilter;
+    this.shadow = new WebGLRenderTarget(SHADOW_PX, SHADOW_PX, {
+      format: RedFormat,
+      depthTexture: depth,
+    });
+    this.covA = new WebGLRenderTarget(COV_PX, COV_PX, { depthBuffer: false });
+    this.covB = new WebGLRenderTarget(COV_PX, COV_PX, { depthBuffer: false });
+    this.main = new WebGLRenderTarget(1, 1, {
+      minFilter: NearestFilter,
+      magFilter: NearestFilter,
+      samples: SAMPLES,
+      resolveDepthBuffer: false,
+    });
+    this.u.uShadow.value = depth;
+
+    // WALL
+    this.wall = this.mesh(
+      this.triangle(),
+      this.mat(WALL_VS, WALL_FS, {
+        uKey: this.u.uKey,
+        uLight: this.u.uLight,
+        uCov: { value: this.covA.texture },
+        uTint: { value: new Vector3(0.467, 0.367, 0.25) },
+        uPool: { value: new Vector2(0.4, 0.5) },
+      }),
+      LIT,
+    );
+    this.scene.add(this.wall);
+
+    // STEM
+    const dark = { defines: { SHADOW: "" } };
+    const cast = { ...dark, colorWrite: false, ...OFFSET };
+    const cover = { ...dark, ...NO_DEPTH };
+    const stem = this.stemGeo();
+    this.scene.add(
+      this.mesh(stem, this.mat(STEM_VS, STEM_FS, this.u), LIT),
+      this.mesh(stem, this.mat(STEM_VS, STEM_FS, this.u, cast), DEPTH),
+      this.mesh(stem, this.mat(STEM_VS, STEM_FS, this.u, cover), COVER),
+    );
 
     // STRANDS
     // flat (u, side) strip instanced per strand: long for coarse, short for fine, one buffer
-    const ib = this.buf(gl.ARRAY_BUFFER, this.form.data, gl.STATIC_DRAW);
-    const strip = (seg: number, first: number) => {
-      const sv = new Float32Array((seg + 1) * 4);
-      const si: number[] = [];
-      for (let i = 0; i <= seg; i++) {
-        sv.set([i / seg, -1, i / seg, 1], i * 4);
-        if (i < seg) {
-          const a = i * 2;
-          si.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-        }
-      }
-      const v = this.vao();
-      this.mesh(sv, new Uint16Array(si));
-      gl.bindBuffer(gl.ARRAY_BUFFER, ib);
-      for (let k = 0; k < 4; k++) {
-        gl.enableVertexAttribArray(1 + k);
-        gl.vertexAttribPointer(1 + k, 4, gl.FLOAT, false, STRIDE * 4, first * STRIDE * 4 + k * 16);
-        gl.vertexAttribDivisor(1 + k, 1);
-      }
-      return { vao: v, idx: si.length };
-    };
-    const c = strip(SEG, 0);
-    this.coarseVao = c.vao;
-    this.coarseIdx = c.idx;
-    const fv = strip(FINE_SEG, this.form.coarseN);
-    this.fineVao = fv.vao;
-    this.fineIdx = fv.idx;
+    const data = new InstancedInterleavedBuffer(this.form.data, STRIDE);
+    const coarse = this.strip(SEG, data, 0, this.form.coarseN);
+    this.fineGeo = this.strip(FINE_SEG, data, this.form.coarseN, this.form.fineN);
+    const lit = this.mat(BLADE_VS, BLADE_FS, this.u, { alphaToCoverage: true });
+    const bladeCast = this.mat(BLADE_VS, BLADE_FS, this.u, cast);
+    const bladeCover = this.mat(BLADE_VS, BLADE_FS, this.u, cover);
+    const hang = new Group();
+    hang.position.y = -PIVOT_Y;
+    for (const g of [coarse, this.fineGeo])
+      hang.add(
+        this.mesh(g, lit, LIT),
+        this.mesh(g, bladeCast, DEPTH),
+        this.mesh(g, bladeCover, COVER),
+      );
+    this.pivot.position.y = PIVOT_Y;
+    this.pivot.rotation.order = "ZXY";
+    this.pivot.add(hang);
+    this.scene.add(this.pivot);
+    this.scene.matrixWorldAutoUpdate = false;
 
-    // STEM
-    const tv = new Float32Array((STEM_SEG + 1) * (STEM_SIDES + 1) * 2);
-    const ti: number[] = [];
+    // POST
+    // one triangle, the material swaps per pass
+    this.blur = this.mat(
+      FULL_VS,
+      BLUR_FS,
+      {
+        uTex: { value: null },
+        uStep: { value: new Vector2() },
+        uRes: { value: new Vector2(COV_PX, COV_PX) },
+      },
+      NO_DEPTH,
+    );
+    this.copy = this.mat(FULL_VS, COPY_FS, { uTex: { value: this.main.texture } }, NO_DEPTH);
+    this.quad = this.mesh(this.triangle(), this.copy, LIT);
+    this.post.add(this.quad);
+
+    // KEY LIGHT
+    this.light.position.copy(this.keyL).multiplyScalar(5);
+    this.light.position.y -= 0.1;
+    this.light.lookAt(0, -0.1, 0);
+    this.light.updateMatrixWorld();
+    this.u.uLight.value.multiplyMatrices(
+      this.light.projectionMatrix,
+      this.light.matrixWorldInverse,
+    );
+    this.fillHud();
+
+    // COMPILE
+    // all programs at once in the background, first frame only once they are linked
+    const ready = [r.compileAsync(this.scene, this.camera)];
+    for (const m of [this.blur, this.copy]) {
+      this.quad.material = m;
+      ready.push(r.compileAsync(this.post, this.flat));
+    }
+    Promise.all(ready)
+      .then(() => {
+        if (this.dead) return;
+        for (const p of r.info.programs ?? [])
+          if (!gl.getProgramParameter(p.program as WebGLProgram, gl.LINK_STATUS))
+            throw new Error("link");
+        this.linked = true;
+        this.wake();
+      })
+      .catch(() => {
+        this.dispose();
+        this.onFail();
+      });
+  }
+
+  // BUILDERS
+  private mat(vs: string, fs: string, uniforms: U, over: ShaderMaterialParameters = {}) {
+    const m = new RawShaderMaterial({
+      glslVersion: GLSL3,
+      vertexShader: vs,
+      fragmentShader: fs,
+      uniforms,
+      side: DoubleSide,
+      blending: NoBlending,
+      ...over,
+    });
+    this.mats.push(m);
+    return m;
+  }
+
+  private mesh(g: BufferGeometry, m: RawShaderMaterial, layer: number) {
+    const mesh = new Mesh(g, m);
+    mesh.frustumCulled = false;
+    mesh.layers.set(layer);
+    return mesh;
+  }
+
+  private triangle() {
+    const g = new BufferGeometry();
+    g.setAttribute("position", new BufferAttribute(new Float32Array([0, 0, 2, 0, 0, 2]), 2));
+    this.geos.push(g);
+    return g;
+  }
+
+  private strip(seg: number, data: InstancedInterleavedBuffer, first: number, n: number) {
+    const v = new Float32Array((seg + 1) * 4);
+    const idx: number[] = [];
+    for (let i = 0; i <= seg; i++) {
+      v.set([i / seg, -1, i / seg, 1], i * 4);
+      if (i < seg) {
+        const a = i * 2;
+        idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+    }
+    const g = new InstancedBufferGeometry();
+    g.setAttribute("position", new BufferAttribute(v, 2));
+    ["aA", "aB", "aC", "aD"].forEach((name, k) =>
+      g.setAttribute(name, new InterleavedBufferAttribute(data, 4, first * STRIDE + k * 4)),
+    );
+    g.setIndex(idx);
+    g.instanceCount = n;
+    this.geos.push(g);
+    return g;
+  }
+
+  private stemGeo() {
+    const v = new Float32Array((STEM_SEG + 1) * (STEM_SIDES + 1) * 2);
+    const idx: number[] = [];
     for (let s = 0; s <= STEM_SEG; s++) {
       for (let j = 0; j <= STEM_SIDES; j++) {
         const o = (s * (STEM_SIDES + 1) + j) * 2;
-        tv[o] = s / STEM_SEG;
-        tv[o + 1] = (j / STEM_SIDES) * TAU;
+        v[o] = s / STEM_SEG;
+        v[o + 1] = (j / STEM_SIDES) * TAU;
         if (s < STEM_SEG && j < STEM_SIDES) {
           const a = s * (STEM_SIDES + 1) + j;
           const b = a + STEM_SIDES + 1;
-          ti.push(a, a + 1, b, a + 1, b + 1, b);
+          idx.push(a, a + 1, b, a + 1, b + 1, b);
         }
       }
     }
-    this.stemVao = this.vao();
-    this.mesh(tv, new Uint16Array(ti));
-    this.stemIdx = ti.length;
-    gl.bindVertexArray(null);
-
-    // SHADOW MAP
-    this.shadowTex = this.tex();
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADOW_PX, SHADOW_PX);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.shadowFbo = this.fbo();
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.shadowTex, 0);
-    gl.drawBuffers([gl.NONE]);
-    gl.readBuffer(gl.NONE);
-
-    // COVERAGE
-    // the nest seen from the key, for the soft shadow on the wall
-    this.covA = this.target(COV_PX);
-    this.covB = this.target(COV_PX);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-
-    // LIGHT AND WALL
-    norm3(this.keyL, 0.78, 0.42, 0.5);
-    norm3(this.back, -0.7, 0.25, -0.66);
-    this.tint[0] = 0.467;
-    this.tint[1] = 0.367;
-    this.tint[2] = 0.25;
-    this.light();
-    this.fillHud();
-  }
-
-  // GL SETUP
-  private vao() {
-    const v = this.gl.createVertexArray();
-    this.gl.bindVertexArray(v);
-    this.vaos.push(v);
-    return v;
-  }
-
-  private buf(target: number, data: ArrayBufferView, usage: number) {
-    const gl = this.gl;
-    const b = gl.createBuffer();
-    gl.bindBuffer(target, b);
-    gl.bufferData(target, data, usage);
-    this.bufs.push(b);
-    return b;
-  }
-
-  private tex() {
-    const t = this.gl.createTexture();
-    this.gl.bindTexture(this.gl.TEXTURE_2D, t);
-    this.texs.push(t);
-    return t;
-  }
-
-  private fbo() {
-    const f = this.gl.createFramebuffer();
-    this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, f);
-    this.fbos.push(f);
-    return f;
-  }
-
-  private mesh(v: Float32Array, i: Uint16Array) {
-    const gl = this.gl;
-    this.buf(gl.ARRAY_BUFFER, v, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    this.buf(gl.ELEMENT_ARRAY_BUFFER, i, gl.STATIC_DRAW);
-  }
-
-  private target(px: number) {
-    const gl = this.gl;
-    const tex = this.tex();
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, px, px);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const fbo = this.fbo();
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    return { tex, fbo };
+    const g = new BufferGeometry();
+    g.setAttribute("position", new BufferAttribute(v, 2));
+    g.setIndex(idx);
+    this.geos.push(g);
+    return g;
   }
 
   // HOST
@@ -472,20 +530,14 @@ export class Nest {
 
   // LOOP
   private wake() {
-    if (this.dead || this.raf || !this.visible) return;
+    if (this.dead || this.raf || !this.visible || !this.linked) return;
     this.raf = raf(this.frame);
   }
 
   private frame = (now: number) => {
     this.raf = 0;
     if (!this.visible || this.dead) return;
-    const gl = this.gl;
     if (this.hold && this.drawn) return;
-    if (!this.linked) {
-      for (const p of this.progs) if (this.parallel && busy(gl, p)) return this.wake();
-      for (const p of this.progs) finish(gl, p);
-      this.linked = true;
-    }
     if (!this.sized) this.resize();
     const rawMs = this.last ? now - this.last : 0;
     const dt = this.last ? Math.min(MAX_DT_S, Math.max(0, rawMs) / 1000) : 0;
@@ -563,12 +615,9 @@ export class Nest {
 
     // PIVOT
     // lean, then yaw, about the knot
-    spin(this.tmpA, 0, 0, 0, 1, -this.sx, 0, PIVOT_Y, 0);
-    spin(this.tmpB, 0, 1, 0, 0, this.sz, 0, PIVOT_Y, 0);
-    mul(this.model, this.tmpA, this.tmpB);
-    spin(this.tmpA, 0, 0, 1, 0, this.yaw, 0, 0, 0);
-    this.tmpB.set(this.model);
-    mul(this.model, this.tmpB, this.tmpA);
+    this.pivot.rotation.x = this.sz;
+    this.pivot.rotation.y = this.yaw;
+    this.pivot.rotation.z = -this.sx;
 
     const settled =
       Math.abs(this.kGoal - this.k) < 1e-5 &&
@@ -596,8 +645,10 @@ export class Nest {
     if (this.strikes < STRIKES) return;
     this.strikes = 0;
     this.warm = 0;
-    if (this.lod > MIN_LOD) this.lod = Math.max(MIN_LOD, this.lod * 0.85);
-    else if (this.scale > MIN_SCALE) {
+    if (this.lod > MIN_LOD) {
+      this.lod = Math.max(MIN_LOD, this.lod * 0.85);
+      this.fineGeo.instanceCount = Math.round(this.form.fineN * this.lod);
+    } else if (this.scale > MIN_SCALE) {
       this.scale = Math.max(MIN_SCALE, this.scale * 0.85);
       this.sized = false;
     }
@@ -637,224 +688,92 @@ export class Nest {
     const halfW = 0.95;
     const need = wide ? halfH / 0.84 : Math.max(halfH / 0.74, halfW / (0.86 * a));
     const D = need / FOV_TAN;
-    const tx = 0;
     const ty = -0.12;
-    const tz = 0;
-    this.eye[0] = tx;
-    this.eye[1] = ty - D * 0.09;
-    this.eye[2] = tz + D;
-    norm3(this.fwd, tx - this.eye[0], ty - this.eye[1], tz - this.eye[2]);
-    cross3(this.right, this.fwd, this.worldUp);
-    cross3(this.up, this.right, this.fwd);
     const sx = wide ? Math.min(0.32, 0.12 + (a - 1) * 0.36) : 0;
     const sy = wide ? 0.02 : -0.08;
-    view(this.tmpA, this.eye, this.right, this.up, this.fwd);
-    persp(this.tmpB, FOV_TAN, a, D * 0.4, D * 2.5, sx, sy);
-    mul(this.camVP, this.tmpB, this.tmpA);
+    const cam = this.camera;
+    cam.position.set(0, ty - D * 0.09, D);
+    cam.lookAt(0, ty, 0);
+    cam.near = D * 0.4;
+    cam.far = D * 2.5;
+    cam.setViewOffset(a, 1, (-sx / 2) * a, sy / 2, a, 1);
     const far = D - WALL_Z;
     const hh = FOV_TAN * far * 1.6;
     const hw = hh * a * 1.2;
-    this.wallRect[0] = -hw;
-    this.wallRect[1] = ty - hh;
-    this.wallRect[2] = hw;
-    this.wallRect[3] = ty + hh;
-    this.pool[0] = 0.4;
-    this.pool[1] = 0.5;
-  }
-
-  private light() {
-    const L = this.keyL;
-    this.lEye[0] = L[0] * 5;
-    this.lEye[1] = L[1] * 5 - 0.1;
-    this.lEye[2] = L[2] * 5;
-    norm3(this.lF, -L[0], -L[1], -L[2]);
-    cross3(this.lR, this.lF, this.worldUp);
-    cross3(this.lU, this.lR, this.lF);
-    view(this.tmpA, this.lEye, this.lR, this.lU, this.lF);
-    ortho(this.tmpB, SHADOW_R, 0.5, 12);
-    mul(this.lightVP, this.tmpB, this.tmpA);
+    this.wall.position.set(-hw, ty - hh, WALL_Z);
+    this.wall.scale.set(hw * 2, hh * 2, 1);
   }
 
   private resize() {
-    const gl = this.gl;
     const dpr = Math.min(this.dpr || 1, MAX_DPR) * this.scale;
     const w = Math.max(1, Math.round(this.cssW * dpr));
     const h = Math.max(1, Math.round(this.cssH * dpr));
-    this.canvas.width = w;
-    this.canvas.height = h;
-    const max = gl.getParameter(gl.MAX_SAMPLES) as number;
-    this.samples = Math.min(max, dpr > 1.5 && !this.hq ? SAMPLES_DPR2 : SAMPLES);
-    if (this.msColor) gl.deleteRenderbuffer(this.msColor);
-    if (this.msDepth) gl.deleteRenderbuffer(this.msDepth);
-    if (this.msFbo) gl.deleteFramebuffer(this.msFbo);
-    this.msFbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.msFbo);
-    this.msColor = gl.createRenderbuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, this.msColor);
-    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, this.samples, gl.RGBA8, w, h);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, this.msColor);
-    this.msDepth = gl.createRenderbuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, this.msDepth);
-    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, this.samples, gl.DEPTH_COMPONENT24, w, h);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.msDepth);
-    if (this.flat) {
-      gl.deleteTexture(this.flat.tex);
-      gl.deleteFramebuffer(this.flat.fbo);
+    const samples = dpr > 1.5 && !this.hq ? SAMPLES_DPR2 : SAMPLES;
+    if (this.main.samples !== samples) {
+      this.main.samples = samples;
+      this.main.dispose();
     }
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
-    const fbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    this.flat = { tex, fbo };
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.renderer.setSize(w, h, false);
+    this.main.setSize(w, h);
     this.frameCam();
     this.sized = true;
   }
 
   // RENDER
-  private lit(p: Pass, vp: Float32Array) {
-    const gl = this.gl;
-    gl.useProgram(p.prog);
-    gl.uniformMatrix4fv(p.u.uViewProj, false, vp);
-    if (p.u.uLight) {
-      gl.uniformMatrix4fv(p.u.uLight, false, this.lightVP);
-      gl.uniform3fv(p.u.uKey, this.keyL);
-      gl.uniform3fv(p.u.uBack, this.back);
-      gl.uniform3fv(p.u.uEye, this.eye);
-      gl.uniform1i(p.u.uShadow, 0);
-      gl.uniform1f(p.u.uShadowPx, 1 / SHADOW_PX);
-    }
-  }
-
-  private blades(p: Pass, vp: Float32Array) {
-    const gl = this.gl;
-    this.lit(p, vp);
-    gl.uniformMatrix4fv(p.u.uModel, false, this.model);
-    gl.uniform1f(p.u.uBuild, this.build);
-    gl.uniform1f(p.u.uAge, this.age);
-    gl.uniform1f(p.u.uDry, this.dry);
-    gl.uniform1f(p.u.uWin, WIN);
-    gl.uniform4fv(p.u.uWind, this.wind);
-    gl.bindVertexArray(this.coarseVao);
-    gl.drawElementsInstanced(gl.TRIANGLES, this.coarseIdx, gl.UNSIGNED_SHORT, 0, this.form.coarseN);
-    gl.bindVertexArray(this.fineVao);
-    const fine = Math.round(this.form.fineN * this.lod);
-    gl.drawElementsInstanced(gl.TRIANGLES, this.fineIdx, gl.UNSIGNED_SHORT, 0, fine);
-  }
-
-  private stemDraw(p: Pass, vp: Float32Array) {
-    const gl = this.gl;
-    this.lit(p, vp);
-    gl.uniform3fv(p.u.uStem, this.stem);
-    gl.bindVertexArray(this.stemVao);
-    gl.drawElements(gl.TRIANGLES, this.stemIdx, gl.UNSIGNED_SHORT, 0);
-  }
-
   private render() {
-    const gl = this.gl;
-    const F = this.flat;
-    if (!this.msFbo || !F) return;
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LEQUAL);
+    const r = this.renderer;
+    const u = this.u;
+    u.uBuild.value = this.build;
+    u.uAge.value = this.age;
+    u.uDry.value = this.dry;
+    this.scene.updateMatrixWorld();
 
     // SHADOW
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, null);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
-    gl.viewport(0, 0, SHADOW_PX, SHADOW_PX);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.POLYGON_OFFSET_FILL);
-    gl.polygonOffset(1.5, 3);
-    this.blades(this.bladeS, this.lightVP);
-    this.stemDraw(this.stemS, this.lightVP);
-    gl.disable(gl.POLYGON_OFFSET_FILL);
+    r.setRenderTarget(this.shadow);
+    r.clear(true, true, false);
+    this.light.layers.set(DEPTH);
+    r.render(this.scene, this.light);
 
     // COVERAGE, SOFTENED
-    gl.disable(gl.DEPTH_TEST);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.covA.fbo);
-    gl.viewport(0, 0, COV_PX, COV_PX);
-    gl.clearColor(0, 0, 0, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    this.blades(this.bladeS, this.lightVP);
-    this.stemDraw(this.stemS, this.lightVP);
-    const bl = this.blurP;
-    gl.useProgram(bl.prog);
-    gl.uniform1i(bl.u.uTex, 1);
-    gl.uniform2f(bl.u.uRes, COV_PX, COV_PX);
-    gl.activeTexture(gl.TEXTURE1);
+    r.setRenderTarget(this.covA);
+    r.clear(true, false, false);
+    this.light.layers.set(COVER);
+    r.render(this.scene, this.light);
     for (let i = 0; i < 2; i++) {
       const st = (1 + i * 1.2) / COV_PX;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.covB.fbo);
-      gl.bindTexture(gl.TEXTURE_2D, this.covA.tex);
-      gl.uniform2f(bl.u.uStep, st, 0);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.covA.fbo);
-      gl.bindTexture(gl.TEXTURE_2D, this.covB.tex);
-      gl.uniform2f(bl.u.uStep, 0, st);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      this.soften(this.covA, this.covB, st, 0);
+      this.soften(this.covB, this.covA, 0, st);
     }
 
     // SCENE
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.msFbo);
-    gl.viewport(0, 0, w, h);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.DEPTH_TEST);
-    const wp = this.wallP;
-    gl.useProgram(wp.prog);
-    gl.uniformMatrix4fv(wp.u.uViewProj, false, this.camVP);
-    gl.uniformMatrix4fv(wp.u.uLight, false, this.lightVP);
-    gl.uniform4fv(wp.u.uWall, this.wallRect);
-    gl.uniform1f(wp.u.uWallZ, WALL_Z);
-    gl.uniform3fv(wp.u.uKey, this.keyL);
-    gl.uniform3fv(wp.u.uTint, this.tint);
-    gl.uniform2fv(wp.u.uPool, this.pool);
-    gl.uniform1i(wp.u.uCov, 1);
-    gl.bindTexture(gl.TEXTURE_2D, this.covA.tex);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
-    this.stemDraw(this.stemP, this.camVP);
-    gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-    this.blades(this.bladeP, this.camVP);
-    gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-    gl.disable(gl.DEPTH_TEST);
+    r.setRenderTarget(this.main);
+    r.clear(true, true, false);
+    r.render(this.scene, this.camera);
+    this.pass(this.copy, null);
+  }
 
-    // RESOLVE
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.msFbo);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, F.fbo);
-    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    const cp = this.copyP;
-    gl.useProgram(cp.prog);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, F.tex);
-    gl.uniform1i(cp.u.uTex, 1);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.activeTexture(gl.TEXTURE0);
+  private soften(from: WebGLRenderTarget, to: WebGLRenderTarget, x: number, y: number) {
+    const u = this.blur.uniforms;
+    u.uTex.value = from.texture;
+    (u.uStep.value as Vector2).set(x, y);
+    this.pass(this.blur, to);
+  }
+
+  private pass(m: RawShaderMaterial, to: WebGLRenderTarget | null) {
+    this.quad.material = m;
+    this.renderer.setRenderTarget(to);
+    this.renderer.render(this.post, this.flat);
   }
 
   dispose() {
+    if (this.dead) return;
     this.dead = true;
     unraf(this.raf);
     this.raf = 0;
-    const gl = this.gl;
-    if (this.msColor) gl.deleteRenderbuffer(this.msColor);
-    if (this.msDepth) gl.deleteRenderbuffer(this.msDepth);
-    if (this.msFbo) gl.deleteFramebuffer(this.msFbo);
-    if (this.flat) {
-      gl.deleteTexture(this.flat.tex);
-      gl.deleteFramebuffer(this.flat.fbo);
-    }
-    for (const p of this.progs) gl.deleteProgram(p.prog);
-    for (const v of this.vaos) gl.deleteVertexArray(v);
-    for (const b of this.bufs) gl.deleteBuffer(b);
-    for (const t of this.texs) gl.deleteTexture(t);
-    for (const f of this.fbos) gl.deleteFramebuffer(f);
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    for (const g of this.geos) g.dispose();
+    for (const m of this.mats) m.dispose();
+    for (const t of [this.shadow, this.covA, this.covB, this.main]) t.dispose();
+    this.renderer.dispose();
+    if (!this.renderer.getContext().isContextLost()) this.renderer.forceContextLoss();
   }
 }

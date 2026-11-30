@@ -1,5 +1,6 @@
 import { busy, finish, pass, raf, software, unraf, type Opts, type Pass } from "./gl";
 import { BUBBLES, FULL_VS, MAGMA_FS, MAT_SCALE, SCARS, SPLASH } from "./shaders";
+import { Smoke } from "./smoke";
 
 export type Hud = {
   temp: number;
@@ -37,6 +38,9 @@ const LIFE = 0.72;
 const OFFSET = [0.05, 0.4, 0.22, 0.71, 0.88, 0.55];
 const KEEP = 3;
 const SCAR_CYCLES = 2.2;
+const BURST = 0.5;
+const PUFF_S = 4.5;
+const RISE = 1.05;
 
 export class Magma {
   onHud: (h: Hud) => void = () => {};
@@ -97,6 +101,8 @@ export class Magma {
   private sites = new Float32Array(BUBBLES * KEEP * 3);
   private siteC = new Int32Array(BUBBLES * KEEP).fill(-0x7fffffff);
   private scarN = 0;
+  private smoke: Smoke | null = null;
+  private hazy = false;
   private spotObj = new Float32Array(BUBBLES * 4);
   private bursts = 0;
   private hudAt = -1e9;
@@ -127,6 +133,7 @@ export class Magma {
     const vao = gl.createVertexArray();
     if (!vao) throw new Error("no vao");
     this.vao = vao;
+    this.smoke = Smoke.make(gl, this.parallel);
   }
 
   // HOST
@@ -278,7 +285,7 @@ export class Magma {
 
     this.pose();
     this.schedule();
-    this.draw();
+    this.haze(dt, live);
     this.adapt(rawMs);
     if (!this.drawn) {
       this.drawn = true;
@@ -287,7 +294,12 @@ export class Magma {
     this.report(now);
 
     const moving =
-      live || this.vYaw !== 0 || this.vPitch !== 0 || this.dirty || this.heat !== prevHeat;
+      live ||
+      this.hazy ||
+      this.vYaw !== 0 ||
+      this.vPitch !== 0 ||
+      this.dirty ||
+      this.heat !== prevHeat;
     this.dirty = false;
     if (moving) this.wake();
     else this.last = 0;
@@ -349,12 +361,27 @@ export class Magma {
         this.spotObj[o + 1] = OBJ[1];
         this.spotObj[o + 2] = OBJ[2];
       }
+      // PUFF
+      // the burst as the smoke sees it: screen place, strength by facing, age
+      if (this.smoke) {
+        const q = this.smoke.burst;
+        const age = (f - c - BURST * LIFE) * per;
+        q[o + 3] = age > 0 && age < PUFF_S ? age : 0;
+        if (q[o + 3] > 0) {
+          toObj(b[o], b[o + 1], b[o + 2], this.tau());
+          const z = r[2] * OBJ[0] + r[5] * OBJ[1] + r[8] * OBJ[2];
+          const k = (CAM_Z * RISE) / (CAM_Z - z * RISE);
+          q[o] = (r[0] * OBJ[0] + r[3] * OBJ[1] + r[6] * OBJ[2]) * k;
+          q[o + 1] = (r[1] * OBJ[0] + r[4] * OBJ[1] + r[7] * OBJ[2]) * k;
+          q[o + 2] = z;
+        }
+      }
       // SCARS
       // each closed crater of this slot, aged from the moment it skinned over
       for (let m = 0; m < KEEP; m++) {
         const cm = c - m;
-        const age = this.t - (cm + LIFE - OFFSET[i]) * per;
-        const a = age / (SCAR_CYCLES * per);
+        const old = this.t - (cm + LIFE - OFFSET[i]) * per;
+        const a = old / (SCAR_CYCLES * per);
         if (a < 0 || a >= 1) continue;
         const k = this.site(i, cm);
         const q = (BUBBLES + sn) * 4;
@@ -413,7 +440,26 @@ export class Magma {
     gl.uniform4fv(u.uSpot, this.bub);
     gl.uniform4fv(u.uSpotObj, this.spotObj);
     gl.uniform1i(u.uSpotN, BUBBLES + this.scarN);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.BLEND);
+  }
+
+  // SMOKE
+  // far side, then the ball, then the near side
+  private haze(dt: number, live: boolean) {
+    const gl = this.gl;
+    const s = this.smoke;
+    const on = s !== null && s.ready();
+    this.hazy = s !== null && !on;
+    if (on) s.run(dt, live, this.vYaw, -this.vPitch);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (on) s.show(this.cx, this.cy, this.rad, true);
+    this.draw();
+    if (on) s.show(this.cx, this.cy, this.rad, false);
   }
 
   // BAND WIDTH
@@ -481,6 +527,7 @@ export class Magma {
     unraf(this.raf);
     this.raf = 0;
     const gl = this.gl;
+    this.smoke?.dispose();
     gl.deleteProgram(this.p.prog);
     gl.deleteVertexArray(this.vao);
     gl.getExtension("WEBGL_lose_context")?.loseContext();

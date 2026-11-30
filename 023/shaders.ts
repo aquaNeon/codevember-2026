@@ -443,7 +443,7 @@ void main() {
 
   vec2 outer = sphere(ro, rd, 1.0 + HMAX + 0.2);
   if (outer.x < 0.0) {
-    outColor = vec4(BG, 1.0);
+    outColor = vec4(0.0);
     return;
   }
 
@@ -659,5 +659,5 @@ void main() {
   // TONE
   col = 1.0 - exp(-col * 1.15);
   col = pow(col, vec3(1.0 / 2.2));
-  outColor = vec4(col, 1.0);
+  outColor = vec4(col, grad.w > 0.0 ? 1.0 : fA);
 }`;

@@ -1,5 +1,4 @@
-const HEAD = `#version 300 es
-precision highp float;
+const HEAD = `precision highp float;
 precision highp int;
 `;
 
@@ -9,6 +8,7 @@ export const TUBE_SIDES = 8;
 export const HEAD_RINGS = 9;
 export const HEAD_SIDES = 12;
 export const FLORETS = 16;
+export const FLORET_SEG = 8;
 
 // SHARED
 const PAPER = `
@@ -21,6 +21,7 @@ uniform float uWarm;
 uniform float uStraw;
 uniform vec3  uFocus;
 uniform float uNear;
+uniform float uPen;
 
 // PAPER
 // matches the page background so the canvas has no seam
@@ -79,6 +80,13 @@ vec3 paint(vec3 albedo, vec3 N, vec3 V, float trans, float ao) {
   return c;
 }
 
+// PEN
+// half width w in css px at e device px from the edge, pressure varies along s
+float pen(float e, float w, float s) {
+  float p = 0.45 + 0.8 * vnoise(vec2(s, 3.7));
+  return clamp(w * p * uPen + 0.5 - abs(e), 0.0, 1.0);
+}
+
 vec4 finish(vec3 c) {
   return vec4(mix(paper(gl_FragCoord.xy), c, uFade), 1.0);
 }
@@ -90,9 +98,9 @@ vec4 finishSoft(vec3 c, float b, float f) {
 
 // BACKDROP
 export const BG_VS = `${HEAD}
+in vec2 position;
 void main() {
-  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
-  gl_Position = vec4(p * 2.0 - 1.0, 1.0, 1.0);
+  gl_Position = vec4(position * 2.0 - 1.0, 1.0, 1.0);
 }`;
 
 export const BG_FS = `${HEAD}
@@ -105,12 +113,12 @@ void main() {
 // GROUND
 // fbm soil wash over the paper, darker at the edge
 export const GROUND_VS = `${HEAD}
-layout(location = 0) in vec2 aXZ;
+in vec2 position;
 uniform mat4 uViewProj;
 uniform vec3 uFocus;
 out vec3 vPos;
 void main() {
-  vPos = vec3(aXZ.x * 4.5 + uFocus.x, 0.0, aXZ.y * 2.6);
+  vPos = vec3(position.x * 4.5 + uFocus.x, 0.0, position.y * 2.6);
   gl_Position = uViewProj * vec4(vPos, 1.0);
 }`;
 
@@ -142,9 +150,35 @@ void main() {
   vec3 soil = mix(vec3(0.74, 0.67, 0.57), vec3(0.56, 0.47, 0.38), clamp(n * 0.6 + clod * 0.3, 0.0, 1.0));
   soil *= 0.94 + 0.09 * gran;
   soil *= 1.0 - 0.18 * smoothstep(0.8, 1.0, r);
+  // STONES
+  // open pen loops and dashes, one per cell at most
+  vec2 cq = g * vec2(9.0, 13.0);
+  vec2 id = floor(cq);
+  float hh = hash12(id + 5.0);
+  vec2 ofs = vec2(hash12(id + 11.0), hash12(id + 23.0)) * 0.5 + 0.25;
+  vec2 lp = (fract(cq) - ofs) / vec2(9.0, 13.0);
+  float size = 0.004 + 0.009 * hash12(id + 37.0);
+  vec2 gw = fwidth(g) + 1e-6;
+  vec2 lq = lp * vec2(1.0, 1.5);
+  float ll = length(lq) + 1e-6;
+  float along = atan(lp.y, lp.x);
+  float stone = pen((ll - size) / dot(abs(lq / ll) * vec2(1.0, 1.5), gw), 0.6, along * 1.5 + hh * 40.0);
+  stone *= smoothstep(-0.9, 0.4, sin(along + 0.6));
+  float tilt = (hash12(id + 51.0) - 0.5) * 1.2;
+  float bow = lp.y - lp.x * tilt - lp.x * lp.x * (hash12(id + 63.0) - 0.5) * 60.0;
+  float dash = pen(bow / (gw.y + abs(tilt) * gw.x), 0.5, lp.x * 90.0 + hh * 40.0);
+  dash *= 1.0 - smoothstep(size * 0.7, size * 1.3, abs(lp.x));
+  float marks = (hh > 0.8 ? stone : hh > 0.66 ? dash : 0.0) * (1.0 - smoothstep(0.82, 0.92, r));
   float gone = smoothstep(2.2, 4.1, distance(g, uFocus.xz) + (n - 0.5) * 0.3);
   float a = m * (0.42 + 0.18 * n) * (1.0 - 0.7 * blurSoil(vPos)) * (1.0 - gone);
   vec3 c = mix(paper(gl_FragCoord.xy), soil, a);
+  // EDGE
+  // pen line on the bed, with a looser second pass outside it
+  float focus = (1.0 - gone) * (1.0 - 0.6 * blurSoil(vPos));
+  float line = pen((r - 1.0) / fw, 1.1, g.x * 7.0); // change bed outline here
+  float off = r - 1.06 - 0.05 * (vnoise(vec2(g.x * 3.0, 9.0)) - 0.5);
+  line = max(line, 0.55 * pen(off / fw, 0.5, g.x * 11.0 + 30.0) * smoothstep(0.5, 0.7, vnoise(vec2(g.x * 2.3, 21.0))) * (1.0 - blurSoil(vPos)));
+  c = mix(c, vec3(0.25, 0.2, 0.15), max(line * 0.85, marks * 0.5) * focus);
   // SHADOWS
   // blurred screen-space mask, tinted cool, kept to the soil
   float sh = texture(uShadowTex, gl_FragCoord.xy / uRes).r * (1.0 - far(vPos)) * (1.0 - 0.5 * blurSoil(vPos));
@@ -156,11 +190,10 @@ void main() {
 // STEMS
 // instanced tubes along a spine texture, one per stem, branch or pedicel
 export const TUBE_VS = `${HEAD}
+in vec2 position;
+in vec2 aRow;
 uniform highp sampler2D uSpine;
-uniform mat4 uViewProj;
-uniform int  uRow0;
-uniform int  uRings;
-
+uniform mat4  uViewProj;
 uniform vec3  uSun;
 uniform float uCast;
 vec3 onSoil(vec3 p) {
@@ -171,25 +204,23 @@ vec3 onSoil(vec3 p) {
 out vec3  vPos;
 out vec3  vN;
 out float vAng;
-out float vAlong;
 void main() {
-  int ring = gl_VertexID / ${TUBE_SIDES + 1};
-  int side = gl_VertexID - ring * ${TUBE_SIDES + 1};
-  int row = uRow0 + gl_InstanceID;
+  int ring = int(position.y);
+  int row = int(aRow.x);
+  int last = int(aRow.y);
   vec4 c = texelFetch(uSpine, ivec2(ring, row), 0);
   vec4 a = texelFetch(uSpine, ivec2(max(ring - 1, 0), row), 0);
-  vec4 b = texelFetch(uSpine, ivec2(min(ring + 1, uRings - 1), row), 0);
+  vec4 b = texelFetch(uSpine, ivec2(min(ring + 1, last), row), 0);
   vec3 T = b.xyz - a.xyz;
   T = dot(T, T) > 1e-14 ? normalize(T) : vec3(0.0, 1.0, 0.0);
   vec3 ref = abs(T.z) < 0.95 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
   vec3 b1 = normalize(cross(T, ref));
   vec3 b2 = cross(T, b1);
-  float ang = float(side) / ${TUBE_SIDES}.0 * 6.2831853;
+  float ang = position.x / ${TUBE_SIDES}.0 * 6.2831853;
   vec3 n = b1 * cos(ang) + b2 * sin(ang);
   vPos = c.xyz + n * c.w;
   vN = n;
   vAng = ang;
-  vAlong = float(ring) / float(uRings - 1);
   gl_Position = c.w > 0.0 ? uViewProj * vec4(onSoil(vPos), 1.0) : vec4(0.0, 0.0, -2.0, 1.0);
 }`;
 
@@ -199,7 +230,6 @@ uniform float uDry;
 in vec3  vPos;
 in vec3  vN;
 in float vAng;
-in float vAlong;
 out vec4 o;
 void main() {
   // SHADOW PASS
@@ -214,21 +244,22 @@ void main() {
   col = mix(col, vec3(0.80, 0.72, 0.50), uDry);
   col = mix(col, vec3(0.88, 0.81, 0.62), uStraw);
   vec3 c = paint(col, N, V, 0.12, 1.0);
-  float ink = 1.0 - smoothstep(0.08, 0.42, abs(dot(N, V)));
+  float ink = 1.0 - smoothstep(0.2, 0.5, abs(dot(N, V)));
   float b = blur(vPos);
-  c = mix(c, mix(vec3(0.20, 0.30, 0.15), vec3(0.42, 0.34, 0.2), uDry), ink * 0.8 * (1.0 - b));
+  c = mix(c, mix(vec3(0.14, 0.22, 0.11), vec3(0.34, 0.26, 0.15), uDry), ink * 0.9 * (1.0 - 0.75 * b));
   o = finishSoft(c, b, far(vPos));
 }`;
 
 // LEAVES
 // one grid per leaf, displaced in the vertex shader
 export const LEAF_VS = `${HEAD}
-layout(location = 0) in vec3 aBase;
-layout(location = 1) in vec3 aFwd;
-layout(location = 2) in vec3 aSide;
-layout(location = 3) in vec4 aShape;
-layout(location = 4) in vec4 aState;
-layout(location = 5) in vec4 aMore;
+in vec2 position;
+in vec3 aBase;
+in vec3 aFwd;
+in vec3 aSide;
+in vec4 aShape;
+in vec4 aState;
+in vec4 aMore;
 uniform mat4  uViewProj;
 uniform float uTime;
 uniform float uWind;
@@ -293,10 +324,8 @@ vec3 leaf(float u, float v, out float w) {
 }
 
 void main() {
-  int i = gl_VertexID % ${LEAF_GU};
-  int j = gl_VertexID / ${LEAF_GU};
-  float u = float(i) / ${LEAF_GU - 1}.0;
-  float t = float(j) / ${LEAF_GV - 1}.0 * 2.0 - 1.0;
+  float u = position.x / ${LEAF_GU - 1}.0;
+  float t = position.y / ${LEAF_GV - 1}.0 * 2.0 - 1.0;
   float v = sign(t) * pow(abs(t), 0.7);
   float w;
   float w2;
@@ -392,19 +421,21 @@ void main() {
   // INK
   // pigment pooling inside the edge, then a thin ink line
   c *= 1.0 - 0.12 * (1.0 - smoothstep(0.0, 0.006, m));
-  float ink = 1.0 - smoothstep(0.6, 1.7, m / fm);
+  float ink = pen(m / fm, min(1.6, vW / fm / uPen * 0.14), u * 6.0 + sd * 19.0 + sign(vUV.y) * 4.0); // change leaf outline here
+  ink = max(ink, 0.5 * pen((d - mw * 1.6) / fd, 0.5, u * 5.0 + sd * 7.0) * ros);
   float b = blur(vPos);
-  c = mix(c, mix(vec3(0.17, 0.29, 0.13), vec3(0.42, 0.33, 0.2), dry), ink * 0.78 * (1.0 - b));
+  c = mix(c, mix(vec3(0.12, 0.22, 0.10), vec3(0.36, 0.27, 0.15), dry), ink * 0.88 * (1.0 - 0.75 * b));
   o = vec4(finishSoft(c, b, far(vPos)).rgb, a);
 }`;
 
 // HEADS
 // involucre of bracts: closed in bud, open in flower, reflexed in seed
 const HEAD_ATTRS = `
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec3 aAxis;
-layout(location = 2) in vec4 aP;
-layout(location = 3) in vec4 aQ;
+in vec3 position;
+in vec3 aPos;
+in vec3 aAxis;
+in vec4 aP;
+in vec4 aQ;
 uniform mat4 uViewProj;
 uniform vec3  uSun;
 uniform float uCast;
@@ -427,10 +458,8 @@ out vec3 vN;
 out vec2 vYA;
 out vec4 vInfo;
 void main() {
-  int ring = gl_VertexID / ${HEAD_SIDES + 1};
-  int side = gl_VertexID - ring * ${HEAD_SIDES + 1};
-  float y = float(ring) / ${HEAD_RINGS - 1}.0;
-  float aa = float(side) / ${HEAD_SIDES}.0;
+  float y = position.y / ${HEAD_RINGS - 1}.0;
+  float aa = position.x / ${HEAD_SIDES}.0;
   float ang = aa * 6.2831853 + aQ.x * 6.2831853;
   float sz = aP.x;
   float open = aP.y;
@@ -490,7 +519,7 @@ void main() {
   col = mix(col, vec3(0.88, 0.82, 0.66), uStraw);
   vec3 c = paint(col, N, V, 0.2, mix(0.8, 1.0, y));
   float ink = 1.0 - smoothstep(0.1, 0.45, abs(dot(N, V)));
-  c = mix(c, vec3(0.20, 0.29, 0.15), ink * 0.6 * (1.0 - vInfo.w * 0.5));
+  c = mix(c, vec3(0.14, 0.21, 0.10), ink * 0.8 * (1.0 - vInfo.w * 0.5));
   o = vec4(finishSoft(c, blur(vPos), far(vPos)).rgb, a);
 }`;
 
@@ -503,19 +532,17 @@ out vec3 vN;
 out vec2 vUV;
 out float vOut;
 void main() {
-  int f = gl_InstanceID % ${FLORETS};
-  int i = gl_VertexID / 2;
-  int j = gl_VertexID - i * 2;
-  float s = float(i) / 8.0;
-  float v = float(j) * 2.0 - 1.0;
+  int f = int(position.z);
+  float s = position.y / ${FLORET_SEG}.0;
+  float v = position.x * 2.0 - 1.0;
   bool outer = f < 10;
   float az = (outer ? float(f) / 10.0 : (float(f - 10) + 0.5) / 6.0) * 6.2831853 + aQ.x * 6.2831853;
   float open = aP.y;
   float sz = aP.x;
-  float Lf = 0.024 * sz * (outer ? 1.0 : 0.68) * smoothstep(0.0, 0.3, open);
-  float Wf = 0.0033 * sz * (outer ? 1.0 : 0.85);
-  float a0 = mix(0.1, outer ? 1.22 : 0.72, open);
-  float cu = mix(0.0, outer ? 0.7 : 0.35, open);
+  float Lf = 0.029 * sz * (outer ? 1.0 : 0.62) * smoothstep(0.0, 0.3, open);
+  float Wf = 0.0062 * sz * (outer ? 1.0 : 0.75);
+  float a0 = mix(0.1, outer ? 1.16 : 0.62, open);
+  float cu = mix(0.0, outer ? 0.42 : 0.3, open);
   float kb = cu / max(Lf, 1e-5);
   float S = s * Lf;
   vec2 xy = kb > 1e-3
@@ -528,7 +555,7 @@ void main() {
   vec3 radial = b1 * cos(az) + b2 * sin(az);
   vec3 tang = cross(aAxis, radial);
   vec3 top = aPos + aAxis * (0.026 * sz * 0.92);
-  float wp = 0.4 + 0.6 * smoothstep(0.0, 0.3, s);
+  float wp = 0.35 + 0.65 * smoothstep(0.0, 0.55, s);
   vPos = top + radial * (xy.x + 0.0022 * sz) + aAxis * xy.y + tang * v * Wf * wp;
   vec3 dir = aAxis * cos(ph) + radial * sin(ph);
   vN = normalize(cross(tang, dir));
@@ -560,20 +587,26 @@ void main() {
   vec3 N = normalize(vN);
   bool back = !gl_FrontFacing;
   if (back) N = -N;
-  vec3 col = mix(vec3(0.93, 0.76, 0.24), vec3(0.98, 0.92, 0.56), smoothstep(0.0, 0.55, s));
+  vec3 col = mix(vec3(0.94, 0.74, 0.2), vec3(1.0, 0.93, 0.46), smoothstep(0.0, 0.55, s));
+  col = mix(vec3(0.92, 0.68, 0.17), col, 0.6 + 0.4 * vOut);
   col *= 1.0 - 0.05 * cos(v * 3.14159 * 3.0);
   if (back) col = mix(col, vec3(0.74, 0.64, 0.80), (1.0 - smoothstep(0.0, 0.45, abs(v))) * 0.55 * vOut);
   vec3 c = paint(col, N, normalize(uEye - vPos), 0.7, mix(0.72, 1.0, s));
   c *= 1.0 - 0.12 * smoothstep(0.75, 1.0, abs(v));
+  float wide = smoothstep(2.0, 7.0, 2.0 / (fwidth(v) + 1e-5) / uPen);
+  float rib = (1.0 - smoothstep(0.0, 1.0, abs(v) / fwidth(v) / uPen)) * smoothstep(0.75, 0.2, s);
+  float edge = min((1.0 - abs(v)) / (fwidth(v) + 1e-5), (lim - s) / fs);
+  c = mix(c, vec3(0.42, 0.3, 0.07), max(pen(edge, 0.55, s * 3.0) * 0.75, rib * 0.22) * wide * (1.0 - 0.7 * blur(vPos)));
   o = vec4(finishSoft(c, blur(vPos), far(vPos)).rgb, a);
 }`;
 
 // SEEDS
 // billboards; pappus, beak and achene drawn in the fragment shader
 export const SEED_VS = `${HEAD}
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec3 aDir;
-layout(location = 2) in vec4 aS;
+in vec2 position;
+in vec3 aPos;
+in vec3 aDir;
+in vec4 aS;
 uniform mat4  uViewProj;
 uniform vec2  uRes;
 uniform float uFocal;
@@ -587,7 +620,7 @@ out float vF;
 out float vA;
 out float vH;
 void main() {
-  vec2 cn = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+  vec2 cn = position;
   vec3 p1 = aPos + aDir * aS.x;
   vBack = clamp(-dot(normalize(uEye - p1), uSun) * 0.5 + 0.5, 0.0, 1.0);
   vec4 c0 = uViewProj * vec4(aPos, 1.0);

@@ -1,15 +1,46 @@
 // GARDEN
 // renderer, clock and loop; dom-free so it runs in a worker or on the page
 
-import { busy, finish, pass, raf, software, unraf, type Opts, type Pass } from "./gl";
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Camera,
+  CustomBlending,
+  DataTexture,
+  DoubleSide,
+  DynamicDrawUsage,
+  FloatType,
+  GLSL3,
+  Group,
+  InstancedBufferAttribute,
+  InstancedBufferGeometry,
+  InstancedInterleavedBuffer,
+  InterleavedBufferAttribute,
+  LinearSRGBColorSpace,
+  Matrix4,
+  Mesh,
+  NoBlending,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
+  PerspectiveCamera,
+  RawShaderMaterial,
+  RGBAFormat,
+  Scene,
+  Sphere,
+  Vector2,
+  Vector3,
+  WebGLRenderTarget,
+  WebGLRenderer,
+  type IUniform,
+  type ShaderMaterialParameters,
+} from "three";
+import { raf, software, unraf, type Opts } from "./gl";
 import {
   END_D,
   G0_D,
   HEAD_STRIDE,
   LEAF_STRIDE,
-  MAX_HEADS,
   MAX_NODES,
-  MAX_SEEDS,
   NUT_MAX_D,
   nutOf,
   Plant,
@@ -24,6 +55,7 @@ import {
   BG_FS,
   BG_VS,
   FLORETS,
+  FLORET_SEG,
   FLORET_FS,
   FLORET_VS,
   GROUND_FS,
@@ -46,7 +78,8 @@ import {
 
 const MAX_DPR = 2;
 const MAX_DT_S = 1 / 20;
-const FOV_RAD = (26 * Math.PI) / 180;
+const FOV_DEG = 26;
+const TAN_H = Math.tan((FOV_DEG * Math.PI) / 360);
 const AUTO_RATE_D = 0.6; // change summer pace here
 const SPROUT_X = 1.8;
 const RATE_TAU_S = 0.6;
@@ -65,6 +98,8 @@ const PREVS = 4;
 const NEIGHBOURS = 12;
 const FLY_S = 7;
 const SHADOW_DIV = 2; // change shadow mask resolution here
+const SOFT_PX = 1.3;
+const BLACK = 0x000000;
 const LEAN_RAD = 0.35;
 const LEAN_S = 0.8;
 const HUD_MS = 120;
@@ -83,6 +118,22 @@ const SWAY_C = 2 * 0.16 * Math.sqrt(SWAY_K);
 const SHAKE_S = 0.22;
 const SHAKE_RAD = 0.24;
 const SWAY_MAX_RAD = 0.36;
+const BREEZE_RAD = 0.06; // change wind strength here
+const BRANCH_K = (2 * Math.PI * 0.95) ** 2;
+const BRANCH_C = 2 * 0.22 * Math.sqrt(BRANCH_K);
+const TWIG_K = (2 * Math.PI * 1.6) ** 2;
+const TWIG_C = 2 * 0.18 * Math.sqrt(TWIG_K);
+const LAG_MAX_RAD = 0.5;
+
+// LAYERS
+// one scene: lit on the plate, cast flattened onto the soil
+const LIT = 0;
+const CAST = 1;
+const NO_DEPTH = { depthTest: false, depthWrite: false };
+const COVERAGE = { alphaToCoverage: true };
+const LEAF_ATTRS = { aBase: 3, aFwd: 3, aSide: 3, aShape: 4, aState: 4, aMore: 4 };
+const HEAD_ATTRS = { aPos: 3, aAxis: 3, aP: 4, aQ: 4 };
+const SEED_ATTRS = { aPos: 3, aDir: 3, aS: 4 };
 
 export type Hud = {
   day: number;
@@ -98,52 +149,67 @@ export type Hud = {
   y1: number;
 };
 
+type U = Record<string, IUniform>;
+type Part = Mesh<InstancedBufferGeometry, RawShaderMaterial>;
+
 type Slot = {
-  tex: WebGLTexture;
-  leafVao: WebGLVertexArrayObject;
-  leafBuf: WebGLBuffer;
-  headVao: WebGLVertexArrayObject;
-  floretVao: WebGLVertexArrayObject;
-  headBuf: WebGLBuffer;
-  seedVao: WebGLVertexArrayObject;
-  seedBuf: WebGLBuffer;
+  group: Group;
+  spine: DataTexture;
+  dry: IUniform<number>;
+  straw: IUniform<number>;
+  stems: Part;
+  twigs: Part;
+  leaves: Part;
+  shade: Part;
+  heads: Part;
+  florets: Part;
+  seeds: Part;
+  leafData: Data;
+  headData: Data;
+  seedData: Data;
 };
 
-type Target = { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number };
+// DATA
+// floats per instance, only the live part goes up
+class Data extends InstancedInterleavedBuffer {
+  private range = { start: 0, count: 0 };
+
+  constructor(array: Float32Array, stride: number) {
+    super(array, stride);
+    this.setUsage(DynamicDrawUsage);
+  }
+
+  send(n: number) {
+    if (!n) return;
+    this.range.count = n * this.stride;
+    this.updateRanges.length = 0;
+    this.updateRanges.push(this.range);
+    this.needsUpdate = true;
+  }
+}
 
 export class Garden {
   onShown: () => void = () => {};
   onHud: (h: Hud) => void = () => {};
+  onFail: () => void = () => {};
 
-  private gl: WebGL2RenderingContext;
-  private parallel: boolean;
-  private passes: Pass[];
-  private bgP: Pass;
-  private groundP: Pass;
-  private tubeP: Pass;
-  private leafP: Pass;
-  private headP: Pass;
-  private floretP: Pass;
-  private seedP: Pass;
-  private softP: Pass;
-  private linked = false;
-  private vaos: WebGLVertexArrayObject[] = [];
-  private bufs: WebGLBuffer[] = [];
-  private texs: WebGLTexture[] = [];
-  private bgVao: WebGLVertexArrayObject;
-  private groundVao: WebGLVertexArrayObject;
-  private tubeVao: WebGLVertexArrayObject;
-  private leafIdx: WebGLBuffer;
-  private leafIdxLo: WebGLBuffer;
-  private leafLoN: number;
-  private headIdx: WebGLBuffer;
+  private renderer: WebGLRenderer;
+  private scene = new Scene();
+  private post = new Scene();
+  private camera = new PerspectiveCamera(FOV_DEG);
+  private flat = new Camera();
+  private geos: BufferGeometry[] = [];
+  private mats: RawShaderMaterial[] = [];
   private gpu: Slot[] = [];
-  private nbVao: WebGLVertexArrayObject;
-  private nbBuf: WebGLBuffer;
-  private heroVao: WebGLVertexArrayObject;
-  private heroBuf: WebGLBuffer;
-  private shA: Target | null = null;
-  private shB: Target | null = null;
+  private nb: Part;
+  private nbShade: Part;
+  private nbData: Data;
+  private heroSeed: Part;
+  private heroData: Data;
+  private soft: RawShaderMaterial;
+  private shA = new WebGLRenderTarget(1, 1, { depthBuffer: false });
+  private shB = new WebGLRenderTarget(1, 1, { depthBuffer: false });
+  private linked = false;
 
   // PLANTS
   // pooled: growing, next and dried; created and dropped only out of view
@@ -156,13 +222,13 @@ export class Garden {
   private gNext = G0_D;
   private nbPlants: Plant[] = [];
   private nbLeaves = new Float32Array(NEIGHBOURS * MAX_NODES * LEAF_STRIDE);
-  private nbN = 0;
   private seed: number;
   private dying = -1;
   private dieT = 0;
   private dieX = 1;
+  private dieSx = 0;
+  private dieSz = 0;
   private straw = 0;
-  private strawOn = 0;
 
   private raf = 0;
   private last = 0;
@@ -200,7 +266,7 @@ export class Garden {
   private landSlot = 0;
   private hero = new Float32Array(SEED_STRIDE);
   private heroOn = 0;
-  private fromT = new Float32Array(3);
+  private fromT = new Vector3();
   private fromDist = 1;
   private fromEl = 0.2;
   private fromNear = 0;
@@ -208,7 +274,7 @@ export class Garden {
   // SUN
   private sunX = -1;
   private hover = false;
-  private sun = new Float32Array([-0.62, 0.62, 0.32]);
+  private sun = new Vector3(-0.62, 0.62, 0.32);
   private heat = 0;
   private warm = 0;
   private lean = 0;
@@ -226,6 +292,10 @@ export class Garden {
   private vz = 0;
   private wx = 1;
   private wz = 0;
+  // TRAIL
+  // springs behind the stem, branch x z then pedicel x z
+  private trail = new Float32Array(4);
+  private trailV = new Float32Array(4);
   private kick = 0;
   private kx = 0;
   private kz = 0;
@@ -233,18 +303,34 @@ export class Garden {
   private kSide = 1;
 
   // CAMERA
-  private viewProj = new Float32Array(16);
-  private view = new Float32Array(16);
-  private proj = new Float32Array(16);
-  private eye = new Float32Array(3);
-  private focus = new Float32Array(3);
-  private focal = 1;
+  private viewProj = new Matrix4();
+  private focus = new Vector3();
   private top = 0;
   private az = 0;
   private dist = 1;
   private frm = new Float32Array(6);
   private el = 0.4;
   private near = 0;
+
+  // UNIFORMS
+  // shared by every pass that declares them
+  private u = {
+    uViewProj: { value: this.viewProj },
+    uRes: { value: new Vector2(1, 1) },
+    uFade: { value: 1 },
+    uSun: { value: this.sun },
+    uEye: { value: this.camera.position },
+    uFocus: { value: this.focus },
+    uTime: { value: 0 },
+    uWind: { value: 0 },
+    uWarm: { value: 0 },
+    uNear: { value: 0 },
+    uPen: { value: 1 },
+    uStraw: { value: 0 },
+    uMask: { value: 0 },
+    uCast: { value: 0 },
+    uFocal: { value: 1 },
+  };
 
   private hudAt = -1e9;
   private hud: Hud = {
@@ -262,10 +348,7 @@ export class Garden {
   };
   private scr = new Float32Array(2);
 
-  constructor(
-    private canvas: HTMLCanvasElement | OffscreenCanvas,
-    opts: Opts,
-  ) {
+  constructor(canvas: HTMLCanvasElement | OffscreenCanvas, opts: Opts) {
     this.reduced = opts.reducedMotion;
     this.hold = opts.hold;
     this.at = opts.at;
@@ -284,79 +367,119 @@ export class Garden {
       gl.getExtension("WEBGL_lose_context")?.loseContext();
       throw new Error("software gl");
     }
-    this.gl = gl;
+    const r = new WebGLRenderer({ canvas, context: gl, stencil: false });
+    r.debug.checkShaderErrors = import.meta.env.DEV;
+    r.autoClear = false;
+    r.outputColorSpace = LinearSRGBColorSpace;
+    r.setPixelRatio(1);
+    r.setClearColor(BLACK, 1);
+    this.renderer = r;
+    this.scene.matrixWorldAutoUpdate = false;
 
-    // PROGRAMS
-    // all compile in parallel and are polled, never waited on
-    this.parallel = !!gl.getExtension("KHR_parallel_shader_compile");
-    this.bgP = pass(gl, BG_VS, BG_FS);
-    this.groundP = pass(gl, GROUND_VS, GROUND_FS);
-    this.tubeP = pass(gl, TUBE_VS, TUBE_FS);
-    this.leafP = pass(gl, LEAF_VS, LEAF_FS);
-    this.headP = pass(gl, HEAD_VS, HEAD_FS);
-    this.floretP = pass(gl, FLORET_VS, FLORET_FS);
-    this.seedP = pass(gl, SEED_VS, SEED_FS);
-    this.softP = pass(gl, BG_VS, SOFT_FS);
-    this.passes = [
-      this.bgP,
-      this.groundP,
-      this.tubeP,
-      this.leafP,
-      this.headP,
-      this.floretP,
-      this.seedP,
-      this.softP,
-    ];
+    // PLATE
+    const triangle = verts([0, 0, 2, 0, 0, 2], 2);
+    const corners = verts([0, 0, 1, 0, 0, 1, 1, 1], 2);
+    const square = verts([-1, -1, 1, -1, -1, 1, 1, 1], 2);
+    const face = index([0, 1, 2]);
+    const pair = index([0, 1, 2, 2, 1, 3]);
+    const bg = this.mesh(
+      this.geo(new BufferGeometry(), triangle, face),
+      this.mat(BG_VS, BG_FS, this.u, NO_DEPTH),
+    );
+    const soil = this.mesh(
+      this.geo(new BufferGeometry(), square, pair),
+      this.mat(GROUND_VS, GROUND_FS, { ...this.u, uShadowTex: { value: this.shA.texture } }),
+    );
+    soil.renderOrder = 1;
+    this.scene.add(bg, soil);
 
-    this.bgVao = this.vao();
-    this.groundVao = this.vao();
-    this.buffer(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    this.attr(0, 2, 8, 0, 0);
-    this.tubeVao = this.vao();
-    this.index(grid(SPINE_N, TUBE_SIDES + 1));
-    gl.bindVertexArray(null);
-    this.leafIdx = this.index(grid(LEAF_GV, LEAF_GU));
-    const lo = gridSub(LEAF_GV, LEAF_GU, 2, 4);
-    this.leafLoN = lo.length;
-    this.leafIdxLo = this.index(lo);
-    this.headIdx = this.index(grid(HEAD_RINGS, HEAD_SIDES + 1));
+    // GRIDS
+    // column and row per vertex, shared by every plant; the shaders bend them
+    const tube = lattice(SPINE_N, TUBE_SIDES + 1);
+    const tubeIdx = index(grid(SPINE_N, TUBE_SIDES + 1));
+    const twigIdx = index(grid(TWIG_N, TUBE_SIDES + 1));
+    const stemRow = rows(0, TWIG_ROW, SPINE_N);
+    const twigRow = rows(TWIG_ROW, ROWS - TWIG_ROW, TWIG_N);
+    const leaf = lattice(LEAF_GV, LEAF_GU);
+    const leafIdx = index(grid(LEAF_GV, LEAF_GU));
+    const leafLo = index(gridSub(LEAF_GV, LEAF_GU, 2, 4));
+    const head = lattice(HEAD_RINGS, HEAD_SIDES + 1);
+    const headIdx = index(grid(HEAD_RINGS, HEAD_SIDES + 1));
+    const ray = rays();
+    const rayIdx = index(raysIdx());
+    const seedMat = this.mat(SEED_VS, SEED_FS, this.u, {
+      transparent: true,
+      depthWrite: false,
+      blending: CustomBlending,
+      blendSrc: OneFactor,
+      blendDst: OneMinusSrcAlphaFactor,
+    });
+
+    // NEIGHBOURS AND DRIFTING SEED
+    const nbMat = this.mat(LEAF_VS, LEAF_FS, this.u, COVERAGE);
+    this.nbData = new Data(this.nbLeaves, LEAF_STRIDE);
+    this.nb = this.part(leaf, leafIdx, this.nbData, LEAF_ATTRS, nbMat);
+    this.nb.renderOrder = 2;
+    this.nbShade = this.part(leaf, leafLo, this.nbData, LEAF_ATTRS, nbMat);
+    this.nbShade.layers.set(CAST);
+    this.heroData = new Data(this.hero, SEED_STRIDE);
+    this.heroSeed = this.part(corners, pair, this.heroData, SEED_ATTRS, seedMat);
+    const front = new Group();
+    front.renderOrder = PREVS + 3;
+    front.add(this.heroSeed);
+    this.scene.add(this.nb, this.nbShade, front);
 
     // PER PLANT
     for (let i = 0; i < POOL; i++) {
-      const tex = gl.createTexture();
-      this.texs.push(tex);
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, SPINE_N, ROWS);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      const leafVao = this.vao();
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.leafIdx);
-      const leafBuf = this.buffer(MAX_NODES * LEAF_STRIDE * 4, gl.DYNAMIC_DRAW);
-      this.leafAttrs();
-      const headVao = this.vao();
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.headIdx);
-      const headBuf = this.buffer(MAX_HEADS * HEAD_STRIDE * 4, gl.DYNAMIC_DRAW);
-      this.headAttrs(1);
-      const floretVao = this.vao();
-      gl.bindBuffer(gl.ARRAY_BUFFER, headBuf);
-      this.headAttrs(FLORETS);
-      const seedVao = this.vao();
-      const seedBuf = this.buffer(MAX_SEEDS * SEED_STRIDE * 4, gl.DYNAMIC_DRAW);
-      this.seedAttrs();
-      this.gpu.push({ tex, leafVao, leafBuf, headVao, floretVao, headBuf, seedVao, seedBuf });
+      const p = new Plant(this.seed + i);
+      this.pool.push(p);
+      const spine = new DataTexture(p.spine, SPINE_N, ROWS, RGBAFormat, FloatType);
+      const dry = { value: 0 };
+      const straw = { value: 0 };
+      const u = { ...this.u, uDry: dry, uStraw: straw, uSpine: { value: spine } };
+      const tubeMat = this.mat(TUBE_VS, TUBE_FS, u, COVERAGE);
+      const leafMat = this.mat(LEAF_VS, LEAF_FS, u, COVERAGE);
+      const headMat = this.mat(HEAD_VS, HEAD_FS, u, COVERAGE);
+      const rayMat = this.mat(FLORET_VS, FLORET_FS, u, COVERAGE);
+      const leafData = new Data(p.leaves, LEAF_STRIDE);
+      const headData = new Data(p.headData, HEAD_STRIDE);
+      const seedData = new Data(p.seedData, SEED_STRIDE);
+      const s: Slot = {
+        group: new Group(),
+        spine,
+        dry,
+        straw,
+        stems: this.tubes(tube, tubeIdx, stemRow, tubeMat),
+        twigs: this.tubes(tube, twigIdx, twigRow, tubeMat),
+        leaves: this.part(leaf, leafIdx, leafData, LEAF_ATTRS, leafMat),
+        shade: this.part(leaf, leafLo, leafData, LEAF_ATTRS, leafMat),
+        heads: this.part(head, headIdx, headData, HEAD_ATTRS, headMat),
+        florets: this.part(ray, rayIdx, headData, HEAD_ATTRS, rayMat),
+        seeds: this.part(corners, pair, seedData, SEED_ATTRS, seedMat),
+        leafData,
+        headData,
+        seedData,
+      };
+      for (const o of [s.group, s.stems, s.twigs, s.heads, s.florets]) o.layers.enable(CAST);
+      s.shade.layers.set(CAST);
+      s.group.add(s.stems, s.twigs, s.leaves, s.shade, s.heads, s.florets, s.seeds);
+      this.scene.add(s.group);
+      this.gpu.push(s);
     }
 
-    // NEIGHBOURS AND DRIFTING SEED
-    this.nbVao = this.vao();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.leafIdx);
-    this.nbBuf = this.buffer(this.nbLeaves.byteLength, gl.DYNAMIC_DRAW);
-    this.leafAttrs();
-    this.heroVao = this.vao();
-    this.heroBuf = this.buffer(SEED_STRIDE * 4, gl.DYNAMIC_DRAW);
-    this.seedAttrs();
-    gl.bindVertexArray(null);
+    // SOFTEN
+    this.soft = this.mat(
+      BG_VS,
+      SOFT_FS,
+      {
+        uTex: { value: null },
+        uStep: { value: new Vector2() },
+        uRes: { value: new Vector2() },
+      },
+      NO_DEPTH,
+    );
+    this.post.add(this.mesh(bg.geometry, this.soft));
 
-    for (let i = 0; i < POOL; i++) this.pool.push(new Plant(this.seed + i));
     for (let i = 0; i < NEIGHBOURS; i++) this.nbPlants.push(new Plant(i + 1));
     this.pool[0].reseed(this.seed);
     this.slotOf[0] = 0;
@@ -364,87 +487,81 @@ export class Garden {
     this.sow();
     this.neighbours();
     this.start();
+
+    // COMPILE
+    // all programs at once in the background, first frame only once they are linked
+    Promise.all([r.compileAsync(this.scene, this.camera), r.compileAsync(this.post, this.flat)])
+      .then(() => {
+        if (this.dead) return;
+        for (const p of r.info.programs ?? [])
+          if (!gl.getProgramParameter(p.program as WebGLProgram, gl.LINK_STATUS))
+            throw new Error("link");
+        this.linked = true;
+        this.wake();
+      })
+      .catch(() => {
+        if (this.dead) return;
+        this.dispose();
+        this.onFail();
+      });
   }
 
-  // GL SETUP
-  private vao() {
-    const v = this.gl.createVertexArray();
-    this.gl.bindVertexArray(v);
-    this.vaos.push(v);
-    return v;
+  // BUILDERS
+  private mat(vs: string, fs: string, uniforms: U, over: ShaderMaterialParameters = {}) {
+    const m = new RawShaderMaterial({
+      glslVersion: GLSL3,
+      vertexShader: vs,
+      fragmentShader: fs,
+      uniforms,
+      side: DoubleSide,
+      blending: NoBlending,
+      ...over,
+    });
+    this.mats.push(m);
+    return m;
   }
 
-  private buffer(data: Float32Array | number, usage: number) {
-    const gl = this.gl;
-    const b = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, b);
-    if (typeof data === "number") gl.bufferData(gl.ARRAY_BUFFER, data, usage);
-    else gl.bufferData(gl.ARRAY_BUFFER, data, usage);
-    this.bufs.push(b);
-    return b;
+  private mesh<G extends BufferGeometry>(g: G, m: RawShaderMaterial) {
+    const mesh = new Mesh(g, m);
+    mesh.frustumCulled = false;
+    return mesh;
   }
 
-  private index(data: Uint16Array) {
-    const gl = this.gl;
-    const b = gl.createBuffer();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    this.bufs.push(b);
-    return b;
+  // GEOMETRY
+  // the sort wants a centre, but placement lives in the shaders
+  private geo<G extends BufferGeometry>(g: G, v: BufferAttribute, idx: BufferAttribute) {
+    g.setAttribute("position", v);
+    g.setIndex(idx);
+    g.boundingSphere = new Sphere();
+    this.geos.push(g);
+    return g;
   }
 
-  private attr(slot: number, size: number, stride: number, off: number, div: number) {
-    const gl = this.gl;
-    gl.enableVertexAttribArray(slot);
-    gl.vertexAttribPointer(slot, size, gl.FLOAT, false, stride, off);
-    gl.vertexAttribDivisor(slot, div);
+  private tubes(
+    v: BufferAttribute,
+    idx: BufferAttribute,
+    row: BufferAttribute,
+    m: RawShaderMaterial,
+  ): Part {
+    const g = this.geo(new InstancedBufferGeometry(), v, idx);
+    g.setAttribute("aRow", row);
+    return this.mesh(g, m);
   }
 
-  private leafAttrs() {
-    const ls = LEAF_STRIDE * 4;
-    this.attr(0, 3, ls, 0, 1);
-    this.attr(1, 3, ls, 12, 1);
-    this.attr(2, 3, ls, 24, 1);
-    this.attr(3, 4, ls, 36, 1);
-    this.attr(4, 4, ls, 52, 1);
-    this.attr(5, 4, ls, 68, 1);
-  }
-
-  private headAttrs(div: number) {
-    const hs = HEAD_STRIDE * 4;
-    this.attr(0, 3, hs, 0, div);
-    this.attr(1, 3, hs, 12, div);
-    this.attr(2, 4, hs, 24, div);
-    this.attr(3, 4, hs, 40, div);
-  }
-
-  private seedAttrs() {
-    const ss = SEED_STRIDE * 4;
-    this.attr(0, 3, ss, 0, 1);
-    this.attr(1, 3, ss, 12, 1);
-    this.attr(2, 4, ss, 24, 1);
-  }
-
-  private target(w: number, h: number): Target {
-    const gl = this.gl;
-    const tex = gl.createTexture();
-    const fbo = gl.createFramebuffer();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return { tex, fbo, w, h };
-  }
-
-  private free(t: Target | null) {
-    if (!t) return;
-    this.gl.deleteTexture(t.tex);
-    this.gl.deleteFramebuffer(t.fbo);
+  private part(
+    v: BufferAttribute,
+    idx: BufferAttribute,
+    data: Data,
+    attrs: Record<string, number>,
+    m: RawShaderMaterial,
+  ): Part {
+    const g = this.geo(new InstancedBufferGeometry(), v, idx);
+    let off = 0;
+    for (const [name, size] of Object.entries(attrs)) {
+      g.setAttribute(name, new InterleavedBufferAttribute(data, size, off));
+      off += size;
+    }
+    return this.mesh(g, m);
   }
 
   private start() {
@@ -491,10 +608,9 @@ export class Garden {
       this.nbLeaves.set(p.leaves.subarray(0, p.leafN * LEAF_STRIDE), n * LEAF_STRIDE);
       n += p.leafN;
     }
-    this.nbN = n;
-    const gl = this.gl;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.nbBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.nbLeaves, 0, n * LEAF_STRIDE);
+    count(this.nb, n);
+    count(this.nbShade, n);
+    this.nbData.send(n);
   }
 
   private weather() {
@@ -668,19 +784,13 @@ export class Garden {
 
   // LOOP
   private wake() {
-    if (this.dead || this.raf || !this.visible) return;
+    if (this.dead || this.raf || !this.visible || !this.linked) return;
     this.raf = raf(this.frame);
   }
 
   private frame = (now: number) => {
     this.raf = 0;
     if (!this.visible || this.dead) return;
-    const gl = this.gl;
-    if (!this.linked) {
-      for (const p of this.passes) if (this.parallel && busy(gl, p)) return this.wake();
-      for (const p of this.passes) finish(gl, p);
-      this.linked = true;
-    }
     if (!this.sized) this.resize();
     const rawMs = this.last ? now - this.last : 0;
     const dt = this.last ? Math.min(MAX_DT_S, Math.max(0, rawMs) / 1000) : 0;
@@ -723,7 +833,11 @@ export class Garden {
     if (this.breeze < 1e-3 && !auto) this.breeze = 0;
     this.gust *= Math.exp(-dt / 1.3);
     if (this.gust < 0.002) this.gust = 0;
-    const push = this.breeze * 0.03 + this.gust * 0.2;
+    const T = this.t;
+    const lull = 0.55 + 0.45 * Math.sin(T * 0.37 + 2 * Math.sin(T * 0.13));
+    const swell = 0.45 * Math.sin(T * 3.1 + 1.3 * Math.sin(T * 0.7)) + 0.2 * Math.sin(T * 1.3);
+    const push = this.breeze * BREEZE_RAD * (0.6 + lull * (0.5 + swell)) + this.gust * 0.2;
+    const cross = this.breeze * BREEZE_RAD * 0.35 * lull * Math.sin(T * 2.6 + Math.sin(T * 0.5));
     const steps = dt > 0 ? 2 : 0;
     for (let i = 0; i < steps; i++) {
       const h = dt / steps;
@@ -732,14 +846,27 @@ export class Garden {
         ka = this.kAcc * Math.sin((Math.PI * (SHAKE_S - this.kick)) / SHAKE_S);
         this.kick = Math.max(0, this.kick - h);
       }
-      this.vx += (SWAY_K * (this.wx * push - this.sx) - SWAY_C * this.vx + ka * this.kx) * h;
-      this.vz += (SWAY_K * (this.wz * push - this.sz) - SWAY_C * this.vz + ka * this.kz) * h;
+      this.vx +=
+        (SWAY_K * (this.wx * push - this.wz * cross - this.sx) - SWAY_C * this.vx + ka * this.kx) *
+        h;
+      this.vz +=
+        (SWAY_K * (this.wz * push + this.wx * cross - this.sz) - SWAY_C * this.vz + ka * this.kz) *
+        h;
       this.sx += this.vx * h;
       this.sz += this.vz * h;
+      this.follow(0, this.sx, BRANCH_K, BRANCH_C, h);
+      this.follow(1, this.sz, BRANCH_K, BRANCH_C, h);
+      this.follow(2, this.trail[0], TWIG_K, TWIG_C, h);
+      this.follow(3, this.trail[1], TWIG_K, TWIG_C, h);
     }
-    const swaying =
-      Math.abs(this.vx) + Math.abs(this.vz) > 2e-4 || Math.abs(this.sx) + Math.abs(this.sz) > 2e-4;
-    if (!swaying && !auto && !this.gust && !this.kick) this.sx = this.sz = this.vx = this.vz = 0;
+    let stir = Math.abs(this.vx) + Math.abs(this.vz) + Math.abs(this.sx) + Math.abs(this.sz);
+    for (let i = 0; i < 4; i++) stir += Math.abs(this.trailV[i]) + Math.abs(this.trail[i]);
+    const swaying = stir > 8e-4;
+    if (!swaying && !auto && !this.gust && !this.kick) {
+      this.sx = this.sz = this.vx = this.vz = 0;
+      this.trail.fill(0);
+      this.trailV.fill(0);
+    }
 
     // POSE
     const wind = this.breeze * 0.25 + this.gust;
@@ -747,6 +874,13 @@ export class Garden {
     // real time once hurried, so a fast summer never whips the tip round
     if (Number.isNaN(p.nutAt)) p.nutAt = nutOf(this.g);
     p.nutAt += nutOf(Math.min(this.rate, NUT_MAX_D) * dt);
+    const lag = p.lag;
+    lag[0] = clamp(this.trail[0] - this.sx, LAG_MAX_RAD);
+    lag[1] = clamp(this.trail[1] - this.sz, LAG_MAX_RAD);
+    lag[2] = clamp(this.trail[2] - this.trail[0], LAG_MAX_RAD);
+    lag[3] = clamp(this.trail[3] - this.trail[1], LAG_MAX_RAD);
+    p.windX = this.wx;
+    p.windZ = this.wz;
     p.pose(this.g, this.sx, this.sz, this.t, wind);
     p.seeds(this.g, dt, this.t, this.wx, this.wz, this.breeze, this.gust);
     this.gNext = G0_D + NEXT_D * smooth(-20, END_D, this.g);
@@ -760,7 +894,7 @@ export class Garden {
       airborne += this.pool[r].flying;
     }
     if (wantFly) {
-      this.camera();
+      this.look();
       this.takeOff();
     }
     if (this.flying) this.drift(dt);
@@ -772,7 +906,7 @@ export class Garden {
     const top = Math.max(c.heightAt(this.g), c.top);
     const prevTop = this.top;
     this.top = this.drawn ? this.top + (top - this.top) * (1 - Math.exp(-dt / 0.3)) : top;
-    this.camera();
+    this.look();
     this.render(wind);
     if (!this.drawn) {
       this.drawn = true;
@@ -828,14 +962,11 @@ export class Garden {
     y /= l;
     z /= l;
     const S = this.sun;
-    const d = Math.abs(x - S[0]) + Math.abs(y - S[1]) + Math.abs(z - S[2]);
-    S[0] += (x - S[0]) * r;
-    S[1] += (y - S[1]) * r;
-    S[2] += (z - S[2]) * r;
-    const m = Math.hypot(S[0], S[1], S[2]) || 1;
-    S[0] /= m;
-    S[1] /= m;
-    S[2] /= m;
+    const d = Math.abs(x - S.x) + Math.abs(y - S.y) + Math.abs(z - S.z);
+    S.x += (x - S.x) * r;
+    S.y += (y - S.y) * r;
+    S.z += (z - S.z) * r;
+    S.normalize();
     return d > 1e-3 || Math.abs(goal - this.lean) > 1e-3;
   }
 
@@ -864,9 +995,7 @@ export class Garden {
     P[9] = lx - this.sign * 0.05;
     P[10] = 0.006;
     P[11] = lz + 0.07;
-    this.fromT[0] = this.focus[0];
-    this.fromT[1] = this.focus[1];
-    this.fromT[2] = this.focus[2];
+    this.fromT.copy(this.focus);
     this.fromDist = this.dist;
     this.fromEl = this.el;
     this.fromNear = this.near;
@@ -916,6 +1045,8 @@ export class Garden {
     if (this.dying >= 0) this.bury();
     this.dying = this.cur;
     this.dieT = 0;
+    this.dieSx = this.sx;
+    this.dieSz = this.sz;
     this.dieX = this.pool[this.cur].ox > this.slotX(this.landSlot) ? 1 : -1;
     this.cur = this.next;
     this.next = -1;
@@ -950,7 +1081,10 @@ export class Garden {
     const tip = smooth(0.15, 0.6, u);
     const fall = FALL_RAD * tip * tip * (3 - 2 * tip);
     const go = smooth(0.55, 1, u);
-    p.pose(END_D, bend, 0, this.t, 0);
+    const calm = 1 - smooth(0, 0.25, u);
+    for (let i = 0; i < 4; i++) p.lag[i] *= Math.exp(-6 * dt);
+    const wind = (this.breeze * 0.25 + this.gust) * calm;
+    p.pose(END_D, bend + this.dieSx * calm, this.dieSz * calm, this.t, wind);
     p.fell(fall, this.dieX, 0, 1 - go, 0.03 * go);
     p.seeds(END_D, dt, this.t, this.wx, this.wz, this.breeze, this.gust);
     this.upload(this.dying);
@@ -960,6 +1094,13 @@ export class Garden {
     for (let k = 0; k < PREVS; k++) if (this.prev[k] === this.dying) this.prev[k] = -1;
     this.dying = -1;
     this.straw = 0;
+  }
+
+  // FOLLOW
+  // one trailing spring after its parent
+  private follow(i: number, goal: number, k: number, c: number, h: number) {
+    this.trailV[i] += (k * (goal - this.trail[i]) - c * this.trailV[i]) * h;
+    this.trail[i] += this.trailV[i] * h;
   }
 
   // QUALITY
@@ -981,23 +1122,20 @@ export class Garden {
     const dpr = Math.min(this.dpr || 1, MAX_DPR) * this.scale;
     const W = Math.max(1, Math.round(this.cssW * dpr));
     const H = Math.max(1, Math.round(this.cssH * dpr));
-    this.canvas.width = W;
-    this.canvas.height = H;
+    this.renderer.setSize(W, H, false);
+    this.u.uRes.value.set(W, H);
+    this.u.uPen.value = W / this.cssW;
     const w = Math.max(1, Math.ceil(W / SHADOW_DIV));
     const h = Math.max(1, Math.ceil(H / SHADOW_DIV));
-    if (!this.shA || this.shA.w !== w || this.shA.h !== h) {
-      this.free(this.shA);
-      this.free(this.shB);
-      this.shA = this.target(w, h);
-      this.shB = this.target(w, h);
-    }
+    this.shA.setSize(w, h);
+    this.shB.setSize(w, h);
+    (this.soft.uniforms.uRes.value as Vector2).set(w, h);
     this.sized = true;
   }
 
   // CAMERA
-  private camera() {
+  private look() {
     const aspect = this.cssW / this.cssH;
-    const tanH = Math.tan(FOV_RAD / 2);
     const portrait = aspect < 0.8;
     const rt = Math.max(portrait ? 0.25 : 0.06, this.resT + 0.02);
     const rb = Math.max(portrait ? 0.09 : 0.01, this.resB + 0.01);
@@ -1014,20 +1152,20 @@ export class Garden {
     let near: number;
     if (this.flying) {
       const q = this.pool[this.next];
-      this.framing(q, this.gNext, q.top, 0, portrait, free, aspect, tanH);
+      this.framing(q, this.gNext, q.top, 0, portrait, free, aspect);
       const s = Math.min(1, this.flyT / FLY_S);
       const w1 = smooth(0, 0.3, s);
       const w2 = smooth(0.62, 1, s);
       const h = this.hero;
-      const mid = Math.max(0.8 / 2 / tanH / free, 0.34 / (tanH * aspect));
-      tx = mix(mix(this.fromT[0], h[0], w1), F[0], w2);
-      ty = mix(mix(this.fromT[1], h[1] * 0.6, w1), F[1], w2);
-      tz = mix(mix(this.fromT[2], h[2], w1), F[2], w2);
+      const mid = Math.max(0.8 / 2 / TAN_H / free, 0.34 / (TAN_H * aspect));
+      tx = mix(mix(this.fromT.x, h[0], w1), F[0], w2);
+      ty = mix(mix(this.fromT.y, h[1] * 0.6, w1), F[1], w2);
+      tz = mix(mix(this.fromT.z, h[2], w1), F[2], w2);
       dist = mix(mix(this.fromDist, mid, w1), F[3], w2);
       el = mix(mix(this.fromEl, 0.3, w1), F[4], w2);
       near = mix(this.fromNear * (1 - w1), F[5], w2);
     } else {
-      this.framing(p, this.g, this.top, this.rate, portrait, free, aspect, tanH);
+      this.framing(p, this.g, this.top, this.rate, portrait, free, aspect);
       tx = F[0];
       ty = F[1];
       tz = F[2];
@@ -1038,24 +1176,21 @@ export class Garden {
     this.near = near;
     this.dist = dist;
     this.el = el;
-    const f = this.focus;
-    f[0] = tx;
-    f[1] = ty;
-    f[2] = tz;
+    this.focus.set(tx, ty, tz);
     const az = this.az;
-    const e = this.eye;
-    e[0] = tx + dist * Math.cos(el) * Math.sin(az);
-    e[1] = ty + dist * Math.sin(el);
-    e[2] = tz + dist * Math.cos(el) * Math.cos(az);
-    lookAt(this.view, e[0], e[1], e[2], tx, ty, tz);
-    perspective(this.proj, FOV_RAD, aspect, dist * 0.05, dist * 4 + 6);
-    mul(this.viewProj, this.proj, this.view);
-    const m = this.viewProj;
-    m[1] += sy * m[3];
-    m[5] += sy * m[7];
-    m[9] += sy * m[11];
-    m[13] += sy * m[15];
-    this.focal = (this.proj[5] * this.canvas.height) / 2;
+    const cam = this.camera;
+    cam.position.set(
+      tx + dist * Math.cos(el) * Math.sin(az),
+      ty + dist * Math.sin(el),
+      tz + dist * Math.cos(el) * Math.cos(az),
+    );
+    cam.lookAt(this.focus);
+    cam.updateMatrixWorld();
+    cam.near = dist * 0.05;
+    cam.far = dist * 4 + 6;
+    cam.setViewOffset(aspect, 1, 0, sy / 2, aspect, 1);
+    this.viewProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    this.u.uFocal.value = (cam.projectionMatrix.elements[5] * this.u.uRes.value.y) / 2;
   }
 
   // FRAMING
@@ -1068,7 +1203,6 @@ export class Garden {
     portrait: boolean,
     free: number,
     aspect: number,
-    tanH: number,
   ) {
     const H = p.heightAt(g);
     const k = smooth(0.14, 0.75, H);
@@ -1088,237 +1222,90 @@ export class Garden {
     F[0] = p.ox;
     F[1] = ty;
     F[2] = p.oz;
-    F[3] = Math.max(span / 2 / tanH / free, halfW / (tanH * aspect));
+    F[3] = Math.max(span / 2 / TAN_H / free, halfW / (TAN_H * aspect));
     F[4] = mix(0.42, 0.12, Math.min(1, k * 1.5)) + CAM.crane * end;
     F[5] = crown;
   }
 
   // RENDER
-  private common(p: Pass, wind: number, mask: number) {
-    const gl = this.gl;
-    gl.useProgram(p.prog);
-    const u = p.u;
-    if (u.uViewProj) gl.uniformMatrix4fv(u.uViewProj, false, this.viewProj);
-    if (u.uRes) gl.uniform2f(u.uRes, this.canvas.width, this.canvas.height);
-    if (u.uFade) gl.uniform1f(u.uFade, 1);
-    if (u.uSun) gl.uniform3fv(u.uSun, this.sun);
-    if (u.uEye) gl.uniform3fv(u.uEye, this.eye);
-    if (u.uTime) gl.uniform1f(u.uTime, this.t % 1000);
-    if (u.uWind) gl.uniform1f(u.uWind, wind);
-    if (u.uWarm) gl.uniform1f(u.uWarm, this.warm);
-    if (u.uFocus) gl.uniform3fv(u.uFocus, this.focus);
-    if (u.uNear) gl.uniform1f(u.uNear, this.near);
-    if (u.uStraw) gl.uniform1f(u.uStraw, this.strawOn);
-    if (u.uMask) gl.uniform1f(u.uMask, mask);
-    if (u.uCast) gl.uniform1f(u.uCast, mask);
-  }
-
   private inView(i: number) {
     const p = this.pool[i];
-    return Math.abs(p.ox - this.focus[0]) < GONE_M + 0.6;
+    return Math.abs(p.ox - this.focus.x) < GONE_M + 0.6;
   }
 
   private render(wind: number) {
-    const gl = this.gl;
-    const W = this.canvas.width;
-    const H = this.canvas.height;
-    const A = this.shA;
-    const B = this.shB;
-    if (!A || !B) return;
-    gl.disable(gl.BLEND);
-    gl.disable(gl.CULL_FACE);
+    const r = this.renderer;
+    const u = this.u;
+    u.uTime.value = this.t % 1000;
+    u.uWind.value = wind;
+    u.uWarm.value = this.warm;
+    u.uNear.value = this.near;
 
-    // UPLOAD
-    // growing plants every frame; dried ones were uploaded when left
+    // BED
+    // growing plants go up every frame; dried ones were uploaded when left
     this.upload(this.cur);
     this.upload(this.next);
+    for (let i = 0; i < POOL; i++) this.gpu[i].group.visible = false;
+    for (let k = 0; k < PREVS; k++) {
+      const i = this.prev[k];
+      if (i >= 0 && this.inView(i)) this.show(i, PREVS - k, i === this.dying ? this.straw : 0);
+    }
+    this.show(this.next, PREVS + 1, 0);
+    this.show(this.cur, PREVS + 2, 0);
+    this.gpu[this.next].seeds.visible = false;
+    count(this.heroSeed, this.heroOn > 0 ? 1 : 0);
+    this.hero[8] = this.heroOn;
+    this.heroData.send(1);
 
     // SHADOWS
     // plants flattened onto the soil along the sun at low res, then blurred
-    gl.bindFramebuffer(gl.FRAMEBUFFER, A.fbo);
-    gl.viewport(0, 0, A.w, A.h);
-    gl.disable(gl.DEPTH_TEST);
-    gl.depthMask(false);
-    gl.clearColor(0, 0, 0, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    this.drawLeaves(this.nbVao, this.nbN, wind, 1);
-    for (let i = PREVS - 1; i >= 0; i--) {
-      const r = this.prev[i];
-      if (r >= 0 && this.inView(r)) this.drawDried(r, wind, 1);
-    }
-    this.drawPlant(this.next, wind, 1);
-    this.drawPlant(this.cur, wind, 1);
-    this.soften(A, B, 1.3, 0);
-    this.soften(B, A, 0, 1.3);
+    u.uMask.value = u.uCast.value = 1;
+    this.camera.layers.set(CAST);
+    r.setRenderTarget(this.shA);
+    r.clear(true, false, false);
+    r.render(this.scene, this.camera);
+    this.soften(this.shA, this.shB, SOFT_PX / this.shA.width, 0);
+    this.soften(this.shB, this.shA, 0, SOFT_PX / this.shA.height);
 
     // PLATE
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, W, H);
-    gl.depthMask(true);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    this.common(this.bgP, wind, 0);
-    gl.bindVertexArray(this.bgVao);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LEQUAL);
-
-    // SOIL
-    {
-      const q = this.groundP;
-      this.common(q, wind, 0);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, A.tex);
-      gl.uniform1i(q.u.uShadowTex, 1);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindVertexArray(this.groundVao);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    }
-
-    // NEIGHBOURS AND PLANTS
-    gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-    this.drawLeaves(this.nbVao, this.nbN, wind, 0);
-    for (let i = PREVS - 1; i >= 0; i--) {
-      const r = this.prev[i];
-      if (r >= 0 && this.inView(r)) this.drawDried(r, wind, 0);
-    }
-    this.drawPlant(this.next, wind, 0);
-    this.drawPlant(this.cur, wind, 0);
-    gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-
-    // SEEDS
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.depthMask(false);
-    const q = this.seedP;
-    this.common(q, wind, 0);
-    gl.uniform1f(q.u.uFocal, this.focal);
-    for (let i = PREVS - 1; i >= 0; i--) {
-      const r = this.prev[i];
-      if (r >= 0 && this.inView(r)) this.drawSeeds(r);
-    }
-    this.drawSeeds(this.cur);
-    if (this.heroOn > 0) {
-      this.hero[8] = this.heroOn;
-      gl.bindVertexArray(this.heroVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.heroBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.hero);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
-    }
-
-    gl.activeTexture(gl.TEXTURE0);
-    gl.depthMask(true);
-    gl.disable(gl.BLEND);
-    gl.bindVertexArray(null);
+    u.uMask.value = u.uCast.value = 0;
+    this.camera.layers.set(LIT);
+    r.setRenderTarget(null);
+    r.clear(false, true, false);
+    r.render(this.scene, this.camera);
   }
 
-  private soften(a: Target, b: Target, sx: number, sy: number) {
-    const gl = this.gl;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, b.fbo);
-    const q = this.softP;
-    gl.useProgram(q.prog);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, a.tex);
-    gl.uniform1i(q.u.uTex, 1);
-    gl.uniform2f(q.u.uStep, sx / a.w, sy / a.h);
-    gl.uniform2f(q.u.uRes, b.w, b.h);
-    gl.bindVertexArray(this.bgVao);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.activeTexture(gl.TEXTURE0);
+  private soften(from: WebGLRenderTarget, to: WebGLRenderTarget, x: number, y: number) {
+    const u = this.soft.uniforms;
+    u.uTex.value = from.texture;
+    (u.uStep.value as Vector2).set(x, y);
+    this.renderer.setRenderTarget(to);
+    this.renderer.render(this.post, this.flat);
   }
 
   private upload(i: number) {
-    const gl = this.gl;
     const p = this.pool[i];
-    const G = this.gpu[i];
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, G.tex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SPINE_N, ROWS, gl.RGBA, gl.FLOAT, p.spine);
-    gl.bindBuffer(gl.ARRAY_BUFFER, G.leafBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, p.leaves, 0, p.leafN * LEAF_STRIDE);
-    gl.bindBuffer(gl.ARRAY_BUFFER, G.headBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, p.headData, 0, p.headN * HEAD_STRIDE);
+    const s = this.gpu[i];
+    s.spine.needsUpdate = true;
+    s.leafData.send(p.leafN);
+    s.headData.send(p.headN);
   }
 
-  private drawLeaves(vao: WebGLVertexArrayObject, n: number, wind: number, mask: number) {
-    if (!n) return;
-    const gl = this.gl;
-    const q = this.leafP;
-    this.common(q, wind, mask);
-    gl.bindVertexArray(vao);
-    if (mask) {
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.leafIdxLo);
-      gl.drawElementsInstanced(gl.TRIANGLES, this.leafLoN, gl.UNSIGNED_SHORT, 0, n);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.leafIdx);
-    } else {
-      const c = (LEAF_GU - 1) * (LEAF_GV - 1) * 6;
-      gl.drawElementsInstanced(gl.TRIANGLES, c, gl.UNSIGNED_SHORT, 0, n);
-    }
-  }
-
-  private drawDried(i: number, wind: number, mask: number) {
-    this.strawOn = i === this.dying ? this.straw : 0;
-    this.drawPlant(i, wind, mask);
-    this.strawOn = 0;
-  }
-
-  private drawPlant(i: number, wind: number, mask: number) {
-    const gl = this.gl;
+  private show(i: number, order: number, straw: number) {
     const p = this.pool[i];
-    const G = this.gpu[i];
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, G.tex);
-
-    // STEMS
-    const q = this.tubeP;
-    this.common(q, wind, mask);
-    gl.uniform1i(q.u.uSpine, 0);
-    gl.uniform1f(q.u.uDry, p.dry);
-    gl.bindVertexArray(this.tubeVao);
-    gl.uniform1i(q.u.uRow0, 0);
-    gl.uniform1i(q.u.uRings, SPINE_N);
-    gl.drawElementsInstanced(
-      gl.TRIANGLES,
-      (SPINE_N - 1) * TUBE_SIDES * 6,
-      gl.UNSIGNED_SHORT,
-      0,
-      1 + p.branchN,
-    );
-    if (p.twigN) {
-      gl.uniform1i(q.u.uRow0, TWIG_ROW);
-      gl.uniform1i(q.u.uRings, TWIG_N);
-      gl.drawElementsInstanced(
-        gl.TRIANGLES,
-        (TWIG_N - 1) * TUBE_SIDES * 6,
-        gl.UNSIGNED_SHORT,
-        0,
-        p.twigN,
-      );
-    }
-
-    // LEAVES
-    this.drawLeaves(G.leafVao, p.leafN, wind, mask);
-
-    // HEADS AND FLORETS
-    if (p.headN) {
-      this.common(this.headP, wind, mask);
-      gl.bindVertexArray(G.headVao);
-      const n = (HEAD_RINGS - 1) * HEAD_SIDES * 6;
-      gl.drawElementsInstanced(gl.TRIANGLES, n, gl.UNSIGNED_SHORT, 0, p.headN);
-      this.common(this.floretP, wind, mask);
-      gl.bindVertexArray(G.floretVao);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 18, p.headN * FLORETS);
-    }
-  }
-
-  private drawSeeds(i: number) {
-    const p = this.pool[i];
-    if (!p.seedN) return;
-    const gl = this.gl;
-    const G = this.gpu[i];
-    gl.bindVertexArray(G.seedVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, G.seedBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, p.seedData, 0, p.seedN * SEED_STRIDE);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, p.seedN);
+    const s = this.gpu[i];
+    s.group.visible = true;
+    s.group.renderOrder = order;
+    s.dry.value = p.dry;
+    s.straw.value = straw;
+    count(s.stems, 1 + p.branchN);
+    count(s.twigs, p.twigN);
+    count(s.leaves, p.leafN);
+    count(s.shade, p.leafN);
+    count(s.heads, p.headN);
+    count(s.florets, p.headN);
+    count(s.seeds, p.seedN);
+    s.seedData.send(p.seedN);
   }
 
   // HUD
@@ -1378,25 +1365,38 @@ export class Garden {
   }
 
   private project(x: number, y: number, z: number) {
-    const m = this.viewProj;
+    const m = this.viewProj.elements;
     const w = m[3] * x + m[7] * y + m[11] * z + m[15] || 1e-6;
     this.scr[0] = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / w + 1) * 0.5 * this.cssW;
     this.scr[1] = (1 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / w) * 0.5 * this.cssH;
   }
 
   dispose() {
+    if (this.dead) return;
     this.dead = true;
     unraf(this.raf);
     this.raf = 0;
-    const gl = this.gl;
-    this.free(this.shA);
-    this.free(this.shB);
-    for (const t of this.texs) gl.deleteTexture(t);
-    for (const p of this.passes) gl.deleteProgram(p.prog);
-    for (const v of this.vaos) gl.deleteVertexArray(v);
-    for (const b of this.bufs) gl.deleteBuffer(b);
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    for (const g of this.geos) g.dispose();
+    for (const m of this.mats) m.dispose();
+    for (const s of this.gpu) s.spine.dispose();
+    this.shA.dispose();
+    this.shB.dispose();
+    this.renderer.dispose();
+    if (!this.renderer.getContext().isContextLost()) this.renderer.forceContextLoss();
   }
+}
+
+function count(m: Part, n: number) {
+  m.visible = n > 0;
+  m.geometry.instanceCount = n;
+}
+
+function verts(v: number[], size: number) {
+  return new BufferAttribute(new Float32Array(v), size);
+}
+
+function index(v: number[] | Uint16Array) {
+  return new BufferAttribute(new Uint16Array(v), 1);
 }
 
 function hash(x: number) {
@@ -1450,70 +1450,47 @@ function grid(rows: number, cols: number) {
   return out;
 }
 
-function perspective(out: Float32Array, fov: number, aspect: number, near: number, far: number) {
-  const f = 1 / Math.tan(fov / 2);
-  out.fill(0);
-  out[0] = f / aspect;
-  out[5] = f;
-  out[10] = (far + near) / (near - far);
-  out[11] = -1;
-  out[14] = (2 * far * near) / (near - far);
+// LATTICE
+// column and row of every grid vertex
+function lattice(rows: number, cols: number) {
+  const out: number[] = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) out.push(c, r);
+  return verts(out, 2);
 }
 
-function lookAt(
-  out: Float32Array,
-  ex: number,
-  ey: number,
-  ez: number,
-  tx: number,
-  ty: number,
-  tz: number,
-) {
-  let zx = ex - tx;
-  let zy = ey - ty;
-  let zz = ez - tz;
-  const zl = Math.hypot(zx, zy, zz) || 1;
-  zx /= zl;
-  zy /= zl;
-  zz /= zl;
-  let xx = zz;
-  let xy = 0;
-  let xz = -zx;
-  const xl = Math.hypot(xx, xy, xz) || 1;
-  xx /= xl;
-  xy /= xl;
-  xz /= xl;
-  const yx = zy * xz - zz * xy;
-  const yy = zz * xx - zx * xz;
-  const yz = zx * xy - zy * xx;
-  out[0] = xx;
-  out[1] = yx;
-  out[2] = zx;
-  out[3] = 0;
-  out[4] = xy;
-  out[5] = yy;
-  out[6] = zy;
-  out[7] = 0;
-  out[8] = xz;
-  out[9] = yz;
-  out[10] = zz;
-  out[11] = 0;
-  out[12] = -(xx * ex + xy * ey + xz * ez);
-  out[13] = -(yx * ex + yy * ey + yz * ez);
-  out[14] = -(zx * ex + zy * ey + zz * ez);
-  out[15] = 1;
+// ROWS
+// spine texture row and last ring of each tube
+function rows(first: number, n: number, rings: number) {
+  const out = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    out[i * 2] = first + i;
+    out[i * 2 + 1] = rings - 1;
+  }
+  return new InstancedBufferAttribute(out, 2);
 }
 
-function mul(out: Float32Array, a: Float32Array, b: Float32Array) {
-  for (let c = 0; c < 4; c++) {
-    for (let r = 0; r < 4; r++) {
-      out[c * 4 + r] =
-        a[r] * b[c * 4] +
-        a[4 + r] * b[c * 4 + 1] +
-        a[8 + r] * b[c * 4 + 2] +
-        a[12 + r] * b[c * 4 + 3];
+// RAYS
+// side, step and strap number; a whole head of florets per instance
+function rays() {
+  const out: number[] = [];
+  for (let f = 0; f < FLORETS; f++)
+    for (let s = 0; s <= FLORET_SEG; s++) out.push(0, s, f, 1, s, f);
+  return verts(out, 3);
+}
+
+function raysIdx() {
+  const out: number[] = [];
+  for (let f = 0; f < FLORETS; f++) {
+    for (let s = 0; s < FLORET_SEG; s++) {
+      const a = (f * (FLORET_SEG + 1) + s) * 2;
+      out.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
     }
   }
+  return out;
+}
+
+function clamp(x: number, m: number) {
+  return x < -m ? -m : x > m ? m : x;
 }
 
 function smooth(a: number, b: number, x: number) {

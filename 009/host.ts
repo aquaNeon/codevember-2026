@@ -1,30 +1,45 @@
-import type { Look, Membrane } from "./membrane";
+import type { Membrane, Opts } from "./membrane";
 
-export type Sink = {
-  poke: (n: number) => void;
+type Sink = {
+  hud: (nm: number, state: string, stretch: number) => void;
+  shown: () => void;
   fail: () => void;
 };
 
-export type Call = "size" | "show" | "down" | "move" | "up" | "leave" | "poke" | "motion";
+// CALLS
+const CALLS = [
+  "size",
+  "visibility",
+  "motion",
+  "press",
+  "move",
+  "lift",
+  "leave",
+  "keydown",
+  "poke",
+  "stretch",
+] as const;
+type Call = (typeof CALLS)[number];
 type Driver = Pick<Membrane, Call | "dispose">;
 
 export type ToWorker =
-  | { t: "init"; canvas: OffscreenCanvas; look: Look; reduced: boolean; forceGl: boolean }
-  | { t: "call"; m: Call; a: (number | boolean)[] };
-
+  { t: "init"; canvas: OffscreenCanvas; opts: Opts } | { t: Call; a: unknown[] };
 export type FromWorker =
-  { t: "poke"; n: number } | { t: "cursor"; c: string } | { t: "shown" } | { t: "fail" };
+  | { t: "hud"; nm: number; state: string; stretch: number }
+  | { t: "cursor"; c: string }
+  | { t: "shown" }
+  | { t: "fail" };
+
+const KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", " "]);
 
 // HOST
-// scene in a worker via OffscreenCanvas when available, else on the main thread
-export function mount(canvas: HTMLCanvasElement, look: Look, sink: Sink) {
+// three runs in a worker when the canvas can be handed over
+export function mount(canvas: HTMLCanvasElement, sink: Sink, opts: Opts) {
   const cleanups: (() => void)[] = [];
   const mq = matchMedia("(prefers-reduced-motion: reduce)");
-  const forceGl = new URLSearchParams(location.search).has("gl");
   let driver: Driver | null = null;
   let dead = false;
 
-  const shown = () => canvas.setAttribute("data-cv-shown", "");
   const cursor = (c: string) => (canvas.style.cursor = c);
   const fail = () => {
     if (dead) return;
@@ -32,46 +47,41 @@ export function mount(canvas: HTMLCanvasElement, look: Look, sink: Sink) {
     sink.fail();
   };
 
-  // DRIVER
-  const offscreen = "transferControlToOffscreen" in canvas && typeof Worker === "function";
+  const params = new URLSearchParams(location.search);
+  const offscreen =
+    "transferControlToOffscreen" in canvas &&
+    typeof Worker === "function" &&
+    !(import.meta.env.DEV && params.has("page"));
   const ready = offscreen ? inWorker() : inPage();
 
   function inWorker(): Promise<Driver> {
     const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
     const off = canvas.transferControlToOffscreen();
-    const init: ToWorker = { t: "init", canvas: off, look, reduced: mq.matches, forceGl };
-    worker.postMessage(init, [off]);
+    worker.postMessage({ t: "init", canvas: off, opts } satisfies ToWorker, [off]);
     worker.onmessage = (e: MessageEvent<FromWorker>) => {
       const d = e.data;
-      if (d.t === "poke") sink.poke(d.n);
+      if (d.t === "hud") sink.hud(d.nm, d.state, d.stretch);
       else if (d.t === "cursor") cursor(d.c);
-      else if (d.t === "shown") shown();
+      else if (d.t === "shown") sink.shown();
       else fail();
     };
     worker.onerror = fail;
     const call =
-      (m: Call) =>
-      (...a: (number | boolean)[]) =>
-        worker.postMessage({ t: "call", m, a } satisfies ToWorker);
-    return Promise.resolve({
-      size: call("size"),
-      show: call("show"),
-      down: call("down"),
-      move: call("move"),
-      up: call("up"),
-      leave: call("leave"),
-      poke: call("poke"),
-      motion: call("motion"),
-      dispose: () => worker.terminate(),
-    });
+      (t: Call) =>
+      (...a: unknown[]) =>
+        worker.postMessage({ t, a } satisfies ToWorker);
+    const d = Object.fromEntries(CALLS.map((c) => [c, call(c)])) as unknown as Driver;
+    d.dispose = () => worker.terminate();
+    return Promise.resolve(d);
   }
 
   async function inPage(): Promise<Driver> {
     const { Membrane } = await import("./membrane");
-    const m = new Membrane(canvas, { look, reducedMotion: mq.matches, forceGl });
-    m.onPoke = sink.poke;
+    const m = new Membrane(canvas, opts);
+    m.onHud = sink.hud;
     m.onCursor = cursor;
-    m.onShown = shown;
+    m.onShown = sink.shown;
+    m.onFail = fail;
     const lost = (e: Event) => {
       e.preventDefault();
       fail();
@@ -92,10 +102,11 @@ export function mount(canvas: HTMLCanvasElement, look: Look, sink: Sink) {
   function wire(d: Driver) {
     let onScreen = false;
     let rect = canvas.getBoundingClientRect();
-    const show = () => d.show(onScreen && !document.hidden);
+    let pointer = -1;
+    const show = () => d.visibility(onScreen && !document.hidden);
     const ro = new ResizeObserver(() => {
       rect = canvas.getBoundingClientRect();
-      d.size(canvas.clientWidth, canvas.clientHeight, devicePixelRatio);
+      d.size(canvas.clientWidth, canvas.clientHeight, devicePixelRatio || 1);
     });
     ro.observe(canvas);
     const io = new IntersectionObserver(([e]) => {
@@ -105,22 +116,33 @@ export function mount(canvas: HTMLCanvasElement, look: Look, sink: Sink) {
     io.observe(canvas);
     const onMotion = () => d.motion(mq.matches);
 
-    const opts = { passive: true };
     const down = (e: PointerEvent) => {
+      if (pointer !== -1 || !e.isPrimary) return;
+      pointer = e.pointerId;
       rect = canvas.getBoundingClientRect();
       canvas.setPointerCapture?.(e.pointerId);
-      d.down(e.clientX - rect.left, e.clientY - rect.top, e.pointerId);
+      d.press(e.clientX - rect.left, e.clientY - rect.top);
     };
-    const move = (e: PointerEvent) =>
-      d.move(e.clientX - rect.left, e.clientY - rect.top, e.pointerId, e.pointerType === "mouse");
-    const up = (e: PointerEvent) =>
-      d.up(e.clientX - rect.left, e.clientY - rect.top, e.pointerId, e.pointerType === "mouse");
-    const leave = (e: PointerEvent) => d.leave(e.pointerType === "mouse");
+    const move = (e: PointerEvent) => {
+      if (pointer !== -1 && e.pointerId !== pointer) return;
+      if (pointer === -1 && e.pointerType !== "mouse") return;
+      d.move(e.clientX - rect.left, e.clientY - rect.top);
+    };
+    const up = (e: PointerEvent) => {
+      if (e.pointerId !== pointer) return;
+      pointer = -1;
+      d.lift();
+      if (e.pointerType !== "mouse") d.leave();
+    };
+    const leave = (e: PointerEvent) => {
+      if (pointer === -1 && e.pointerType === "mouse") d.leave();
+    };
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" && e.key !== " ") return;
+      if (!KEYS.has(e.key)) return;
       e.preventDefault();
-      d.poke();
+      if (!e.repeat || e.key.startsWith("Arrow")) d.keydown(e.key);
     };
+    const opts = { passive: true };
     canvas.addEventListener("pointerdown", down, opts);
     canvas.addEventListener("pointermove", move, opts);
     canvas.addEventListener("pointerup", up, opts);
@@ -153,6 +175,7 @@ export function mount(canvas: HTMLCanvasElement, look: Look, sink: Sink) {
 
   return {
     poke: () => driver?.poke(),
+    stretch: (p: number) => driver?.stretch(p),
     dispose,
   };
 }

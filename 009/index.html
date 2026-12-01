@@ -6,7 +6,7 @@
     <title>Membrane · Codevember 009</title>
     <meta
       name="description"
-      content="A thin skin over a soft clay form. Press it and it gives. Codevember day 9."
+      content="A thin skin stretched over loose metal cubes. Pull one and it thins through every colour. Codevember day 9."
     />
     <link
       rel="preload"
@@ -23,37 +23,35 @@
       crossorigin
     />
     <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
-    <meta name="theme-color" content="#08080b" />
+    <meta name="theme-color" content="#08090a" />
     <style>
-      /* DARK ROOM */
-      /* doubled selector so it wins over the shared sheet that loads after it */
+      /* DARK */
+      /* light type on black; doubled selector wins over the shared sheet */
       :root:root {
-        --bone: #060609;
-        --bone-hi: #15141b;
-        --ink: #ece6df;
-        --muted: #9a9198;
-        --rule: rgb(236 230 223 / 0.14);
+        --bone: #08090a;
+        --bone-hi: #08090a;
+        --ink: #e9ebe4;
+        --muted: #989c92;
+        --rule: rgb(233 235 228 / 0.16);
         --accent: #b9a7ff;
         color-scheme: dark;
       }
-      :root:root[data-cv-paper] {
-        --bone: #ebe5da;
-        --bone-hi: #f5f1ea;
-        --ink: #1c1a17;
-        --muted: #6b645a;
-        --rule: rgb(28 26 23 / 0.16);
-        --accent: #7a5fc4;
-        color-scheme: light;
-      }
+      html,
       body {
-        background: radial-gradient(60% 55% at 50% 48%, var(--bone-hi), var(--bone) 75%) fixed;
+        background: #08090a;
       }
-      :root:not([data-cv-paper]) body::after {
+      body::after {
         mix-blend-mode: screen;
-        opacity: 0.1;
+        opacity: 0.03;
+      }
+      /* TITLE */
+      /* room for the descender to clear the intro */
+      .cv-title.cv-title h1 {
+        margin-bottom: 0.2em;
       }
       .cv-figure canvas {
         touch-action: none;
+        user-select: none;
         opacity: 0;
         transition: opacity 1.2s cubic-bezier(0.2, 0.7, 0.1, 1);
       }
@@ -68,40 +66,159 @@
         position: fixed;
         top: 64px;
         right: var(--gutter);
+        margin: 0;
         color: var(--muted);
         text-align: right;
       }
-      .still,
+      .fig em {
+        font: italic 400 15px/1.4 var(--serif);
+        letter-spacing: 0;
+        text-transform: none;
+      }
       .live-only {
         visibility: hidden;
       }
       [data-cv-live] .live-only {
         visibility: visible;
       }
-      [data-cv-still] .cv-figure canvas {
+      /* STILL */
+      /* pre-rendered, only without webgl */
+      .cv-figure canvas {
+        position: relative;
+        z-index: 1;
+      }
+      /* STILL LAYOUT */
+      /* mirrors FRAME in membrane.ts */
+      .cv-figure {
+        container-type: size;
+      }
+      .still {
+        position: absolute;
+        top: 40.8cqh;
+        left: 60%;
+        width: min(100cqw, 100cqh);
+        aspect-ratio: 1;
+        translate: -50% -50%;
+        background: url("/stills/009-wide.webp") center / contain no-repeat;
+      }
+      @container (aspect-ratio < 11 / 10) {
+        .still {
+          top: 50cqh;
+          left: 50%;
+          background-image: url("/stills/009-tall.webp");
+        }
+      }
+      [data-cv]:not([data-cv-still]) .still {
         display: none;
       }
-      [data-cv-still] .still {
-        visibility: visible;
-        position: absolute;
-        left: 50%;
-        top: 50%;
-        height: min(56vh, 480px);
-        aspect-ratio: 0.8;
-        translate: -50% -50%;
+      [data-cv-still] [data-cv-canvas] {
+        display: none;
+      }
+      /* STRETCH */
+      input[type="range"] {
+        -webkit-appearance: none;
+        appearance: none;
+        display: block;
+        width: 100%;
+        height: 24px;
+        margin: 0;
+        background: none;
+        cursor: pointer;
+        touch-action: none;
+      }
+      input[type="range"]::-webkit-slider-runnable-track {
+        height: 1px;
+        background: var(--ink);
+      }
+      input[type="range"]::-moz-range-track {
+        height: 1px;
+        background: var(--ink);
+      }
+      input[type="range"]::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        width: 12px;
+        height: 12px;
+        margin-top: -5.5px;
         border-radius: 50%;
-        background:
-          radial-gradient(
-            closest-side,
-            transparent 72%,
-            rgb(185 167 255 / 0.35) 92%,
-            rgb(255 210 230 / 0.5)
-          ),
-          radial-gradient(circle at 50% 50%, #efe3d2 0 12%, transparent 13%);
+        background: var(--ink);
+      }
+      input[type="range"]::-moz-range-thumb {
+        width: 12px;
+        height: 12px;
+        border: 0;
+        border-radius: 50%;
+        background: var(--ink);
+      }
+      input[type="range"]:focus-visible {
+        outline: 1px solid var(--ink);
+        outline-offset: 4px;
+      }
+
+      .knob {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        width: 196px;
+      }
+      .knob span {
+        color: var(--muted);
+        text-align: left;
+      }
+      .knob output {
+        font-variant-numeric: tabular-nums;
+      }
+      .knob input {
+        grid-column: 1 / -1;
+      }
+      .cv-hud dd {
+        font-variant-numeric: tabular-nums;
+        min-width: 10ch;
+      }
+      /* SHORT */
+      /* landscape phones, title and readout clear the cubes */
+      @media (max-height: 480px) and (min-width: 641px) {
+        .cv-title.cv-title h1 {
+          font-size: 76px;
+        }
+        .cv-hud {
+          gap: 2px;
+        }
+        .cv-hud dl {
+          grid-auto-flow: column;
+          grid-template-columns: none;
+          gap: 0 14px;
+        }
+        .cv-hud dt {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+        }
+        .cv-hud dd {
+          min-width: 0;
+        }
       }
       @media (max-width: 640px) {
         .fig {
           display: none;
+        }
+        .cv-hud {
+          gap: 8px;
+        }
+        .cv-hud dl {
+          grid-auto-flow: column;
+          grid-template-columns: none;
+          gap: 0 14px;
+        }
+        .cv-hud dt {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+        }
+        .cv-hud dd {
+          min-width: 0;
         }
       }
     </style>
@@ -118,33 +235,44 @@
         <canvas
           data-cv-canvas
           tabindex="0"
-          aria-label="A soft rounded cube wrapped in a thin iridescent skin. Press to push the skin into it, drag to lift the skin into a tent; it springs back. Enter pokes it."
+          aria-label="Loose metal cubes shrink-wrapped in a thin skin. Drag one and the skin stretches and colours like a soap film. Press the bare skin to dent it, drag empty space or use the arrow keys to turn it. Enter pulls one at random."
         ></canvas>
         <div
           class="still"
           role="img"
-          aria-label="A pale rounded form in a thin iridescent skin"
+          aria-label="Metal cubes in a thin iridescent skin, one pulled out and the skin stretched behind it"
         ></div>
       </div>
 
-      <p class="fig mono">Fig. 9<br />Form in its skin</p>
+      <p class="fig mono">Fig. 9<br /><em>Skin over metal</em></p>
 
       <section class="cv-title">
         <span class="mono">No. 09</span>
         <h1>Membrane<em>.</em></h1>
-        <p>
-          <em>Thin enough to see through.</em> Press the skin and feel it give, then let it find its
-          shape again.
-        </p>
+        <p><em>Thin enough to see through.</em> Pull a piece.</p>
       </section>
 
       <aside class="cv-hud mono live-only">
         <dl>
-          <dt>Pokes</dt>
-          <dd data-cv-pokes aria-live="polite">0</dd>
+          <dt>Thinnest</dt>
+          <dd data-cv-nm>860 nm</dd>
+          <dt>State</dt>
+          <dd data-cv-state>Slack</dd>
         </dl>
-        <span>Press the skin</span>
-        <button type="button" class="cv-btn" data-cv-poke>Poke</button>
+        <label class="knob">
+          <span>Stretch</span><output data-cv-stretch>0 %</output>
+          <input
+            type="range"
+            data-cv-scrub
+            min="0"
+            max="100"
+            step="0.1"
+            value="0"
+            aria-label="Stretch"
+            aria-valuetext="0 %"
+          />
+        </label>
+        <button type="button" class="cv-btn" data-cv-poke>Pull one</button>
       </aside>
     </main>
     <script type="module" src="./main.ts"></script>

@@ -1,19 +1,11 @@
 import "../shared/style.css";
 import { mountNav } from "../shared/nav";
+import type { Hud } from "./moss";
 import { mount } from "./host";
 
 const DAY = 5;
+const OWN_MS = 400;
 const IDLE_MS = 1200; // change max idle wait here
-const MAX_COLONIES = 32;
-// START
-// x, y from top left, species
-const START = [
-  [0.62, 0.38, 0],
-  [0.4, 0.56, 1],
-  [0.78, 0.64, 2],
-  [0.5, 0.2, 3],
-] as const;
-const START_GAP_MS = 700;
 
 const root = document.querySelector<HTMLElement>("[data-cv]");
 
@@ -22,60 +14,69 @@ if (root && !root.hasAttribute("data-cv-mounted")) {
   mountNav(DAY);
 
   const canvas = root.querySelector<HTMLCanvasElement>("[data-cv-canvas]");
-  const count = root.querySelector<HTMLElement>("[data-cv-count]");
-  const status = root.querySelector<HTMLElement>("[data-cv-status]");
+  const q = (s: string) => root.querySelector<HTMLElement>(`[data-cv-${s}]`);
+  const out = { cover: q("cover"), count: q("count"), status: q("status") };
   const wipe = root.querySelector<HTMLButtonElement>("[data-cv-wipe]");
   const params = new URLSearchParams(location.search);
-  const variant = params.get("v") === "b" ? "b" : "a";
-  const timers: number[] = [];
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const coarse = matchMedia("(pointer: coarse)").matches;
   const still = () => {
-    timers.forEach(clearTimeout);
     root.removeAttribute("data-cv-live");
     root.setAttribute("data-cv-still", "");
   };
-  if (variant === "b") {
-    document.documentElement.setAttribute("data-cv-slate", "");
-    const fig = root.querySelector<HTMLElement>("[data-cv-stone]");
-    if (fig) fig.textContent = "Lichen on slate";
-  }
+  const text = (el: HTMLElement | null, s: string) => {
+    if (el && el.textContent !== s) el.textContent = s;
+  };
+
+  // COVERAGE
+  // follows the growth until the slider is touched
+  const scrub = root.querySelector<HTMLInputElement>("[data-cv-scrub]");
+  let scrubbedMs = -OWN_MS;
+  const show = (pct: number) => {
+    const v = `${Math.round(pct)} %`;
+    text(out.cover, v);
+    if (!scrub) return;
+    scrub.value = String(pct);
+    scrub.setAttribute("aria-valuetext", v);
+  };
+
+  const hud = (h: Hud) => {
+    if (!h.held && performance.now() - scrubbedMs > OWN_MS) show(h.cover);
+    text(out.count, String(h.patches));
+    text(
+      out.status,
+      h.growing ? "Growing" : !h.patches || !h.cover ? "Bare" : h.held ? "Paused" : "Settled",
+    );
+  };
 
   if (!canvas || !("WebGL2RenderingContext" in window) || params.has("still")) still();
   else {
     afterLoad().then(() => {
-      const avoid = [".cv-title", ".cv-hud"]
-        .map((q) => root.querySelector<HTMLElement>(q))
-        .filter((el): el is HTMLElement => !!el);
-      let started = false;
-      const stone = mount(
+      const moss = mount(
         canvas,
-        avoid,
         {
-          state: (n, growing) => {
-            if (count) count.textContent = `${n} / ${MAX_COLONIES}`;
-            if (status) status.textContent = growing ? "Growing" : "Settled";
-            root.setAttribute("data-cv-live", "");
-          },
+          hud,
           shown: () => {
             canvas.setAttribute("data-cv-shown", "");
-            if (started) return;
-            started = true;
-            START.forEach(([x, y, s], i) =>
-              timers.push(window.setTimeout(() => stone.plant(x, y, s), i * START_GAP_MS)),
-            );
+            root.setAttribute("data-cv-live", "");
           },
           fail: still,
         },
         {
-          reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+          reducedMotion: reduced,
           forceGl: params.has("gl"),
-          variant,
+          coarse,
+          perf: params.has("perf"),
+          at: Number(params.get("at")) || 0,
         },
       );
-      if (import.meta.env.DEV && params.has("debug")) Object.assign(window, { stone });
-      wipe?.addEventListener("click", () => {
-        timers.forEach(clearTimeout);
-        timers.length = 0;
-        stone.wipe();
+      if (import.meta.env.DEV && params.has("debug")) Object.assign(window, { moss });
+      wipe?.addEventListener("click", () => moss.wipe());
+      scrub?.addEventListener("input", () => {
+        scrubbedMs = performance.now();
+        const pct = Number(scrub.value);
+        show(pct);
+        moss.cover(pct / 100);
       });
     });
   }

@@ -1,32 +1,36 @@
-import type { Opts } from "./gl";
-import type { Lichen } from "./lichen";
+import type { Hud, Moss, Opts } from "./moss";
 
 export type Sink = {
-  state: (colonies: number, growing: boolean) => void;
+  hud: (h: Hud) => void;
   shown: () => void;
   fail: () => void;
 };
 
+// CALLS
 export const CALLS = [
   "size",
   "visibility",
   "motion",
-  "avoid",
-  "plant",
-  "plantSomewhere",
+  "press",
+  "move",
+  "lift",
+  "leave",
+  "keydown",
   "wipe",
+  "cover",
 ] as const;
 type Call = (typeof CALLS)[number];
-type Driver = Pick<Lichen, Call | "dispose">;
+type Driver = Pick<Moss, Call | "dispose">;
 
 export type ToWorker =
   { t: "init"; canvas: OffscreenCanvas; opts: Opts } | { t: Call; a: unknown[] };
-export type FromWorker =
-  { t: "state"; n: number; growing: boolean } | { t: "shown" } | { t: "fail" };
+export type FromWorker = { t: "hud"; h: Hud } | { t: "shown" } | { t: "fail" };
+
+const KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", " "]);
 
 // HOST
-// scene runs in a worker when the canvas can transfer, otherwise on the page
-export function mount(canvas: HTMLCanvasElement, avoid: HTMLElement[], sink: Sink, opts: Opts) {
+// three runs in a worker when the canvas can be handed over
+export function mount(canvas: HTMLCanvasElement, sink: Sink, opts: Opts) {
   const cleanups: (() => void)[] = [];
   const mq = matchMedia("(prefers-reduced-motion: reduce)");
   let driver: Driver | null = null;
@@ -38,7 +42,11 @@ export function mount(canvas: HTMLCanvasElement, avoid: HTMLElement[], sink: Sin
     sink.fail();
   };
 
-  const offscreen = "transferControlToOffscreen" in canvas && typeof Worker === "function";
+  const params = new URLSearchParams(location.search);
+  const offscreen =
+    "transferControlToOffscreen" in canvas &&
+    typeof Worker === "function" &&
+    !(import.meta.env.DEV && params.has("page"));
   const ready = offscreen ? inWorker() : inPage();
 
   function inWorker(): Promise<Driver> {
@@ -47,28 +55,33 @@ export function mount(canvas: HTMLCanvasElement, avoid: HTMLElement[], sink: Sin
     worker.postMessage({ t: "init", canvas: off, opts } satisfies ToWorker, [off]);
     worker.onmessage = (e: MessageEvent<FromWorker>) => {
       const d = e.data;
-      if (d.t === "state") sink.state(d.n, d.growing);
+      if (d.t === "hud") sink.hud(d.h);
       else if (d.t === "shown") sink.shown();
       else fail();
     };
     worker.onerror = fail;
-    const d = { dispose: () => worker.terminate() } as Record<string, unknown>;
-    for (const t of CALLS) d[t] = (...a: unknown[]) => worker.postMessage({ t, a });
-    return Promise.resolve(d as unknown as Driver);
+    const call =
+      (t: Call) =>
+      (...a: unknown[]) =>
+        worker.postMessage({ t, a } satisfies ToWorker);
+    const d = Object.fromEntries(CALLS.map((c) => [c, call(c)])) as unknown as Driver;
+    d.dispose = () => worker.terminate();
+    return Promise.resolve(d);
   }
 
   async function inPage(): Promise<Driver> {
-    const { Lichen } = await import("./lichen");
-    const l = new Lichen(canvas, opts);
-    l.onState = sink.state;
-    l.onShown = sink.shown;
+    const { Moss } = await import("./moss");
+    const m = new Moss(canvas, opts);
+    m.onHud = sink.hud;
+    m.onShown = sink.shown;
+    m.onFail = fail;
     const lost = (e: Event) => {
       e.preventDefault();
       fail();
     };
     canvas.addEventListener("webglcontextlost", lost);
     cleanups.push(() => canvas.removeEventListener("webglcontextlost", lost));
-    return l;
+    return m;
   }
 
   ready
@@ -82,25 +95,12 @@ export function mount(canvas: HTMLCanvasElement, avoid: HTMLElement[], sink: Sin
   function wire(d: Driver) {
     let onScreen = false;
     let rect = canvas.getBoundingClientRect();
-    const boxes: number[] = [];
-    const measure = () => {
-      rect = canvas.getBoundingClientRect();
-      boxes.length = 0;
-      for (const el of avoid) {
-        const b = el.getBoundingClientRect();
-        boxes.push(
-          (b.left - rect.left) / rect.width,
-          (b.top - rect.top) / rect.height,
-          (b.right - rect.left) / rect.width,
-          (b.bottom - rect.top) / rect.height,
-        );
-      }
-      d.avoid(boxes);
-    };
+    let pointer = -1;
+    let lastT = 0;
     const show = () => d.visibility(onScreen && !document.hidden);
     const ro = new ResizeObserver(() => {
-      measure();
-      d.size(canvas.clientWidth, canvas.clientHeight, devicePixelRatio);
+      rect = canvas.getBoundingClientRect();
+      d.size(canvas.clientWidth, canvas.clientHeight, devicePixelRatio || 1);
     });
     ro.observe(canvas);
     const io = new IntersectionObserver(([e]) => {
@@ -109,16 +109,42 @@ export function mount(canvas: HTMLCanvasElement, avoid: HTMLElement[], sink: Sin
     });
     io.observe(canvas);
     const onMotion = () => d.motion(mq.matches);
+
     const down = (e: PointerEvent) => {
+      if (pointer !== -1 || !e.isPrimary) return;
+      pointer = e.pointerId;
       rect = canvas.getBoundingClientRect();
-      d.plant((e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height);
+      canvas.setPointerCapture?.(e.pointerId);
+      lastT = e.timeStamp;
+      d.press(e.clientX - rect.left, e.clientY - rect.top, e.pointerType !== "mouse");
+    };
+    const move = (e: PointerEvent) => {
+      if (pointer !== -1 && e.pointerId !== pointer) return;
+      if (pointer === -1 && e.pointerType !== "mouse") return;
+      const dt = e.timeStamp - lastT;
+      lastT = e.timeStamp;
+      d.move(e.clientX - rect.left, e.clientY - rect.top, dt);
+    };
+    const up = (e: PointerEvent) => {
+      if (e.pointerId !== pointer) return;
+      pointer = -1;
+      d.lift(e.type === "pointerup");
+      if (e.pointerType !== "mouse") d.leave();
+    };
+    const leave = (e: PointerEvent) => {
+      if (pointer === -1 && e.pointerType === "mouse") d.leave();
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" && e.key !== " ") return;
+      if (!KEYS.has(e.key)) return;
       e.preventDefault();
-      d.plantSomewhere();
+      d.keydown(e.key);
     };
-    canvas.addEventListener("pointerdown", down, { passive: true });
+    const opts = { passive: true };
+    canvas.addEventListener("pointerdown", down, opts);
+    canvas.addEventListener("pointermove", move, opts);
+    canvas.addEventListener("pointerup", up, opts);
+    canvas.addEventListener("pointercancel", up, opts);
+    canvas.addEventListener("pointerleave", leave, opts);
     canvas.addEventListener("keydown", key);
     document.addEventListener("visibilitychange", show);
     mq.addEventListener("change", onMotion);
@@ -126,6 +152,10 @@ export function mount(canvas: HTMLCanvasElement, avoid: HTMLElement[], sink: Sin
       () => ro.disconnect(),
       () => io.disconnect(),
       () => canvas.removeEventListener("pointerdown", down),
+      () => canvas.removeEventListener("pointermove", move),
+      () => canvas.removeEventListener("pointerup", up),
+      () => canvas.removeEventListener("pointercancel", up),
+      () => canvas.removeEventListener("pointerleave", leave),
       () => canvas.removeEventListener("keydown", key),
       () => document.removeEventListener("visibilitychange", show),
       () => mq.removeEventListener("change", onMotion),
@@ -140,9 +170,5 @@ export function mount(canvas: HTMLCanvasElement, avoid: HTMLElement[], sink: Sin
     driver = null;
   }
 
-  return {
-    plant: (x: number, y: number, s: number) => driver?.plant(x, y, s, true),
-    wipe: () => driver?.wipe(),
-    dispose,
-  };
+  return { wipe: () => driver?.wipe(), cover: (p: number) => driver?.cover(p), dispose };
 }

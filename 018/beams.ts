@@ -1,334 +1,498 @@
-import { MAX_RIM, type Crystal } from "./crystal";
-import { orient } from "./motion";
-import { SCENE, SUN } from "./scene";
+import { GLASS } from "./glass";
+import { SUN, sunlit } from "./scene";
+
+const MAX_TRIS = 3000;
+export const BEAM_FLOATS = 24;
+const MAX_SPLIT = 12;
+const STEP_M = 0.005; // change for finer spectra, costs triangles
+const OVERLAP = 3; // change how smoothly far spectra blend
+const MAX_DEPTH = 6;
+const MAX_POLY = 32;
+const MIN_FLUX = 0.02; // change how many faint patches survive
+const LITE_FLUX = 0.05;
+const MIN_AREA_M2 = 4e-5; // change how small a patch may get
+const MIN_Z = 0.07;
+const EPS = 1e-7;
 
 // BEAMS
-// cpu trace per sunlit face; path switches fade through zero so flecks never jump
-
-// LAYOUT
-// per fleck: red xy, violet xy, radius, gain, seed (negative: plain light)
-export const STRIDE = 7;
-const BOUNCES = 5;
-const MIN_GAIN = 0.02;
-const EDGE_FADE = 0.3;
-const TIR_FADE = 0.2;
-const GAIN = 7;
-// SWAY
-// per-face share of the swing, so flecks slide and stretch independently
-const SWAY = [0.12, 0.55];
-const TRAVEL = 0.18;
-// GLIDE
-// per-fleck lag, so the field drifts instead of snapping
-const LAG_S = [0.08, 0.3];
-// LOOK
-const RADIUS_M = [0.007, 0.036];
-const RUN = [0.6, 3.4];
-const MAX_STRETCH = 1.8;
-const STRENGTH = [0.35, 1.1];
-const FLECKS = 3;
-const LEVEL_RAD = 1.35;
-
-const IOR = SCENE.ior;
-const IOR_R = SCENE.ior - SCENE.spread / 2;
-const IOR_V = SCENE.ior + SCENE.spread / 2;
-
+// each sunlit face traced as one polygon, split at the faces it meets, exact patch edges
 export class Beams {
-  readonly data: Float32Array;
+  // LAYOUT
+  // per triangle in crystal space: corners, red and violet exit, inner ray, light, band range
+  readonly data = new Float32Array(MAX_TRIS * BEAM_FLOATS);
   count = 0;
-  restY: number = SCENE.restY;
-  private s = new Float32Array(3);
-  private hit = new Float32Array(2);
-  private r = new Float32Array(9);
-  private dirX = 0;
-  private dirY = 0;
 
-  private look: Float32Array;
-  private sway: Float32Array;
-  private raw: Float32Array;
-  private eased: Float32Array;
-  private alive: Uint8Array;
-  private slots: number;
-  private seed: Float32Array;
-  private top = new Int32Array(FLECKS + 1);
-  private topG = new Float32Array(FLECKS + 1);
+  private faces: { n: number; poly: Float32Array }[];
+  private polys: Float32Array[] = [];
+  private cuts: Float32Array[] = [];
+  private t: Float32Array[] = [];
+  private first: Int32Array = new Int32Array(MAX_POLY);
+  private firsts: Int32Array[] = [];
+  private slopes: Float32Array[] = [];
+  private m = new Float32Array(9);
+  private cx = 0;
+  private cy = 0;
+  private cz = 0;
+  private path = new Int32Array(MAX_DEPTH + 2);
+  private sun = new Float32Array(3);
+  private red = new Float32Array(3);
+  private violet = new Float32Array(3);
+  private lit = 0;
+  private min: number;
+  private bands: number;
 
   constructor(
-    private c: Crystal,
-    extra: number,
+    private planes: Float32Array,
+    private total: number,
+    polys: number[][],
+    lite: boolean,
   ) {
-    const n = c.faces * BOUNCES;
-    this.slots = n;
-    this.data = new Float32Array((FLECKS + extra) * STRIDE);
-    this.seed = new Float32Array(n);
-    for (let k = 0; k < n; k++) this.seed[k] = hash(k * 11 + 3);
-    this.raw = new Float32Array(n * STRIDE);
-    this.eased = new Float32Array(n * STRIDE);
-    this.alive = new Uint8Array(n);
-    this.look = new Float32Array(n * 4);
-    for (let k = 0; k < n; k++) {
-      this.look[k * 4] = RADIUS_M[0] + (RADIUS_M[1] - RADIUS_M[0]) * hash(k * 3 + 1) ** 2;
-      this.look[k * 4 + 1] = RUN[0] + (RUN[1] - RUN[0]) * hash(k * 3 + 2);
-      this.look[k * 4 + 2] = STRENGTH[0] + (STRENGTH[1] - STRENGTH[0]) * hash(k * 3 + 3) ** 2;
-      this.look[k * 4 + 3] = LAG_S[0] + (LAG_S[1] - LAG_S[0]) * hash(k * 7 + 5);
+    this.bands = lite ? Math.ceil(GLASS.bands / 2) : GLASS.bands;
+    this.min = lite ? LITE_FLUX : MIN_FLUX;
+    this.faces = polys.map((p) => ({ n: p.length / 3, poly: new Float32Array(p) }));
+    for (let i = 0; i <= MAX_DEPTH; i++) {
+      this.polys.push(new Float32Array(MAX_POLY * 3));
+      this.firsts.push(new Int32Array(MAX_POLY));
+      this.slopes.push(new Float32Array(total));
+      this.cuts.push(new Float32Array(MAX_POLY * 3));
+      this.t.push(new Float32Array(MAX_POLY * total));
     }
-    this.sway = new Float32Array(c.faces);
-    for (let i = 0; i < c.faces; i++)
-      this.sway[i] = SWAY[0] + (SWAY[1] - SWAY[0]) * hash(i * 13 + 7);
   }
 
-  trace(ax: number, az: number, twist: number, at: Float32Array, dt: number) {
-    this.alive.fill(0);
-    // LEVEL FADE
-    // flecks fade out as a swing passes level
-    ax -= Math.PI * 2 * Math.round(ax / (Math.PI * 2));
-    const up = smooth(LEVEL_RAD, LEVEL_RAD * 0.6, Math.abs(ax));
-    const c = this.c;
-    const pl = c.planes;
-    const s = this.s;
-    const rot = this.r;
-
-    for (let i = 0; i < c.faces; i++) {
-      const nx = pl[i * 4];
-      const ny = pl[i * 4 + 1];
-      const nz = pl[i * 4 + 2];
-      const k = this.sway[i];
-      orient(rot, ax * k, az * k, twist);
-      for (let q = 0; q < 3; q++)
-        s[q] = rot[q * 3] * SUN[0] + rot[q * 3 + 1] * SUN[1] + rot[q * 3 + 2] * SUN[2];
-      const cosIn = -(nx * s[0] + ny * s[1] + nz * s[2]);
-      if (cosIn < 0.02) continue;
-
-      // IN
-      const eta = 1 / IOR;
-      const k0 = 1 - eta * eta * (1 - cosIn * cosIn);
-      const m0 = eta * cosIn - Math.sqrt(k0);
-      let dx = eta * s[0] + m0 * nx;
-      let dy = eta * s[1] + m0 * ny;
-      let dz = eta * s[2] + m0 * nz;
-      let px = c.centroid[i * 3];
-      let py = c.centroid[i * 3 + 1];
-      let pz = c.centroid[i * 3 + 2];
-      let gain = cosIn * smooth(0.02, 0.25, cosIn) * (1 - fresnel(cosIn)) * up;
-      const reach = c.aperture[i] * 0.5 * Math.sqrt(cosIn);
-
-      for (let b = 0; b < BOUNCES && gain > MIN_GAIN; b++) {
-        // OUT
-        let t = 1e3;
-        let j = -1;
-        for (let q = 0; q < c.faces; q++) {
-          const dn = dx * pl[q * 4] + dy * pl[q * 4 + 1] + dz * pl[q * 4 + 2];
-          if (dn <= 1e-5) continue;
-          const tq =
-            (pl[q * 4 + 3] - (px * pl[q * 4] + py * pl[q * 4 + 1] + pz * pl[q * 4 + 2])) / dn;
-          if (tq < t) {
-            t = tq;
-            j = q;
-          }
-        }
-        if (j < 0) break;
-        px += dx * t;
-        py += dy * t;
-        pz += dz * t;
-        const mx = pl[j * 4];
-        const my = pl[j * 4 + 1];
-        const mz = pl[j * 4 + 2];
-        gain *= smooth(0, EDGE_FADE * reach, this.edge(j, px, py, pz, mx, my, mz));
-        if (gain <= MIN_GAIN) break;
-
-        const ci = dx * mx + dy * my + dz * mz;
-        const sin2 = 1 - ci * ci;
-        // EXIT
-        // fades out as violet nears total internal reflection; the rest reflects on
-        const leave = smooth(1, 1 - TIR_FADE, IOR_V * IOR_V * sin2);
-        if (leave > 0) {
-          this.emit(at, px, py, pz, dx, dy, dz, mx, my, mz, ci, gain * leave, i * BOUNCES + b);
-          gain *= 1 - leave;
-        }
-        dx -= 2 * ci * mx;
-        dy -= 2 * ci * my;
-        dz -= 2 * ci * mz;
-      }
-    }
-    this.ease(dt);
-  }
-
-  // EASE
-  // slots glide toward this frame; top few shown, each dimmed by the next so swaps fade
-  private ease(dt: number) {
-    const raw = this.raw;
-    const e = this.eased;
-    const top = this.top;
-    const topG = this.topG;
-    topG.fill(0);
-    top.fill(-1);
-    for (let k = 0; k < this.slots; k++) {
-      const o = k * STRIDE;
-      const was = e[o + 5];
-      const a = dt > 0 ? 1 - Math.exp(-dt / this.look[k * 4 + 3]) : 1;
-      if (this.alive[k]) {
-        const snap = was < MIN_GAIN ? 1 : a;
-        for (let q = 0; q < 5; q++) e[o + q] += (raw[o + q] - e[o + q]) * snap;
-        e[o + 5] = was + (raw[o + 5] - was) * a;
-      } else e[o + 5] = was * (1 - a);
-      const g = e[o + 5];
-      if (g < MIN_GAIN || g <= topG[FLECKS]) continue;
-      let i = FLECKS;
-      while (i > 0 && topG[i - 1] < g) {
-        topG[i] = topG[i - 1];
-        top[i] = top[i - 1];
-        i--;
-      }
-      topG[i] = g;
-      top[i] = k;
-    }
-    const out = this.data;
+  // TRACE
+  // rot is column-major crystal to world
+  trace(rot: ArrayLike<number>, x: number, y: number, z: number) {
+    const m = this.m;
+    for (let i = 0; i < 9; i++) m[i] = rot[i];
+    this.cx = x;
+    this.cy = y;
+    this.cz = z;
     this.count = 0;
-    for (let i = 0; i < FLECKS; i++) {
-      const g = topG[i] - topG[FLECKS];
-      if (top[i] < 0 || g < MIN_GAIN) continue;
-      const o = top[i] * STRIDE;
-      const d = this.count * STRIDE;
-      for (let q = 0; q < 5; q++) out[d + q] = e[o + q];
-      out[d + 5] = g;
-      out[d + 6] = this.seed[top[i]];
-      this.count++;
-    }
+    const dx = m[0] * SUN[0] + m[1] * SUN[1] + m[2] * SUN[2];
+    const dy = m[3] * SUN[0] + m[4] * SUN[1] + m[5] * SUN[2];
+    const dz = m[6] * SUN[0] + m[7] * SUN[1] + m[8] * SUN[2];
+    this.sun[0] = dx;
+    this.sun[1] = dy;
+    this.sun[2] = dz;
+    for (let k = 1; k < this.total; k++) this.enter(k, dx, dy, dz);
   }
 
-  private edge(j: number, px: number, py: number, pz: number, nx: number, ny: number, nz: number) {
-    const r = this.c.corners;
-    const n = this.c.rimCount[j];
-    const o = j * MAX_RIM * 3;
-    let min = Infinity;
-    for (let k = 0; k < n; k++) {
-      const a = o + k * 3;
-      const b = o + ((k + 1) % n) * 3;
-      const ex = r[b] - r[a];
-      const ey = r[b + 1] - r[a + 1];
-      const ez = r[b + 2] - r[a + 2];
-      let ix = ny * ez - nz * ey;
-      let iy = nz * ex - nx * ez;
-      let iz = nx * ey - ny * ex;
-      const l = Math.hypot(ix, iy, iz) || 1;
-      ix /= l;
-      iy /= l;
-      iz /= l;
-      const d = (px - r[a]) * ix + (py - r[a + 1]) * iy + (pz - r[a + 2]) * iz;
-      if (d < min) min = d;
+  private enter(k: number, dx: number, dy: number, dz: number) {
+    const pl = this.planes;
+    const o = k * 4;
+    const nx = pl[o];
+    const ny = pl[o + 1];
+    const nz = pl[o + 2];
+    const c = -(dx * nx + dy * ny + dz * nz);
+    if (c < 0.02) return;
+    const { n, poly } = this.faces[k];
+
+    // SUN
+    let px = 0;
+    let py = 0;
+    let pz = 0;
+    for (let i = 0; i < n; i++) {
+      px += poly[i * 3];
+      py += poly[i * 3 + 1];
+      pz += poly[i * 3 + 2];
     }
-    return min;
+    const m = this.m;
+    const wx = (m[0] * px + m[3] * py + m[6] * pz) / n + this.cx;
+    const wy = (m[1] * px + m[4] * py + m[7] * pz) / n + this.cy;
+    const wz = (m[2] * px + m[5] * py + m[8] * pz) / n + this.cz;
+    this.lit = sunlit(wx + (SUN[0] * wz) / -SUN[2], wy + (SUN[1] * wz) / -SUN[2]);
+    if (this.lit < 0.01) return;
+
+    const ior = GLASS.ior;
+    const fr = fresnel(c, ior);
+    this.path[0] = k;
+    this.polys[0].set(poly);
+    this.land(0, n, dx + 2 * c * nx, dy + 2 * c * ny, dz + 2 * c * nz, fr, 0, -1, dx, dy, dz);
+    const ct = Math.sqrt(1 - (1 - c * c) / (ior * ior));
+    const a = c / ior - ct;
+    this.polys[0].set(poly);
+    this.step(
+      0,
+      n,
+      dx / ior + a * nx,
+      dy / ior + a * ny,
+      dz / ior + a * nz,
+      (1 - fr) * (c / ct),
+      1 - fr,
+      0,
+    );
   }
 
-  private emit(
-    at: Float32Array,
-    px: number,
-    py: number,
-    pz: number,
+  // STEP
+  // splits the polygon by the face each part leaves through
+  private step(
+    depth: number,
+    n: number,
     dx: number,
     dy: number,
     dz: number,
-    mx: number,
-    my: number,
-    mz: number,
-    ci: number,
     gain: number,
-    k: number,
+    w: number,
+    run: number,
   ) {
-    const rot = this.r;
-    const look = this.look;
-    const radius = look[k * 4];
-    gain *= look[k * 4 + 2];
-    const wx = rot[0] * px + rot[3] * py + rot[6] * pz + at[0] * TRAVEL;
-    const wy = rot[1] * px + rot[4] * py + rot[7] * pz + this.restY + (at[1] - this.restY) * TRAVEL;
-    const wz = SCENE.crystalZ;
-    const o = k * STRIDE;
-    const out = this.raw;
-    const h = this.hit;
-
-    let zr = this.land(wx, wy, wz, dx, dy, dz, mx, my, mz, ci, IOR_R);
-    if (zr >= 0) return;
-    const rx = h[0];
-    const ry = h[1];
-    const zv = this.land(wx, wy, wz, dx, dy, dz, mx, my, mz, ci, IOR_V);
-    if (zv >= 0) return;
-
-    // GRAZING
-    // fade before beams run along the wall
-    zr = -0.5 * (zr + zv);
-    gain *= smooth(0.12, 0.35, zr) * Math.sqrt(zr) * GAIN;
-    if (gain < MIN_GAIN) return;
-
-    // RUN
-    // true split clamped to a short run; grazing beams land a little longer
-    let sx = h[0] - rx;
-    let sy = h[1] - ry;
-    const sl = Math.hypot(sx, sy);
-    if (sl > 1e-6) {
-      sx /= sl;
-      sy /= sl;
-    } else {
-      const ul = Math.hypot(this.dirX, this.dirY) || 1;
-      sx = this.dirX / ul;
-      sy = this.dirY / ul;
+    const pl = this.planes;
+    const F = this.total;
+    const P = this.polys[depth];
+    const T = this.t[depth];
+    const first = this.firsts[depth];
+    this.first = first;
+    const slope = this.slopes[depth];
+    for (let j = 0; j < F; j++) {
+      const o = j * 4;
+      slope[j] = dx * pl[o] + dy * pl[o + 1] + dz * pl[o + 2];
     }
-    const want = radius * look[k * 4 + 1] * Math.min(MAX_STRETCH, 1 / Math.sqrt(zr));
-    const run = Math.min(want, Math.max(want * 0.6, sl));
-    const cx = (rx + h[0]) / 2;
-    const cy = (ry + h[1]) / 2;
-    out[o] = cx - (sx * run) / 2;
-    out[o + 1] = cy - (sy * run) / 2;
-    out[o + 2] = cx + (sx * run) / 2;
-    out[o + 3] = cy + (sy * run) / 2;
-    out[o + 4] = radius;
-    out[o + 5] = gain;
-    this.alive[k] = 1;
+    for (let i = 0; i < n; i++) {
+      let best = 1e9;
+      const x = P[i * 3];
+      const y = P[i * 3 + 1];
+      const z = P[i * 3 + 2];
+      first[i] = -1;
+      for (let j = 0; j < F; j++) {
+        const o = j * 4;
+        const dn = slope[j];
+        let t = 1e9;
+        if (dn > 1e-4) t = (pl[o + 3] - x * pl[o] - y * pl[o + 1] - z * pl[o + 2]) / dn;
+        T[i * F + j] = t;
+        if (t < best) {
+          best = t;
+          first[i] = j;
+        }
+      }
+    }
+    let same = true;
+    for (let i = 1; i < n; i++) if (first[i] !== first[0]) same = false;
+    const f0 = first[0];
+    for (let j = same ? f0 : 0; j < (same ? f0 + 1 : F); j++) {
+      if (T[j] > 1e8) continue;
+      this.first = first;
+      if (!same && this.hidden(T, n, j)) continue;
+      const c = this.part(depth, n, j, dx, dy, dz, same);
+      if (c < 3) continue;
+      const size = this.area(this.polys[depth + 1], c);
+      if (size < MIN_AREA_M2 || size * w < MIN_AREA_M2 * 0.2) continue;
+      const far = run + this.reach(depth, n, j);
+      this.leave(depth, c, j, dx, dy, dz, gain, w, far);
+    }
+  }
+
+  private reach(depth: number, n: number, j: number) {
+    const T = this.t[depth];
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += T[i * this.total + j];
+    return sum / n;
+  }
+
+  // HIDDEN
+  // only the faces met first at the corners are worth testing here
+  private hidden(T: Float32Array, n: number, j: number) {
+    const F = this.total;
+    const first = this.first;
+    for (let a = 0; a < n; a++) {
+      const i = first[a];
+      if (i === j || i < 0) continue;
+      let all = true;
+      for (let v = 0; v < n && all; v++) all = T[v * F + i] < T[v * F + j] - EPS;
+      if (all) return true;
+    }
+    return false;
+  }
+
+  private area(P: Float32Array, n: number) {
+    let x = 0;
+    let y = 0;
+    let z = 0;
+    for (let i = 1; i < n - 1; i++) {
+      const a = P[i * 3] - P[0];
+      const b = P[i * 3 + 1] - P[1];
+      const c = P[i * 3 + 2] - P[2];
+      const d = P[i * 3 + 3] - P[0];
+      const e = P[i * 3 + 4] - P[1];
+      const f = P[i * 3 + 5] - P[2];
+      x += b * f - c * e;
+      y += c * d - a * f;
+      z += a * e - b * d;
+    }
+    return Math.hypot(x, y, z) / 2;
+  }
+
+  // PART
+  // half-plane clips where face j comes first, moved onto that face
+  private part(
+    depth: number,
+    n: number,
+    j: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    same: boolean,
+  ) {
+    const pl = this.planes;
+    const o = j * 4;
+    let A = this.cuts[depth];
+    let B = this.polys[depth + 1];
+    const P = this.polys[depth];
+    for (let i = 0; i < n * 3; i++) A[i] = P[i];
+    let c = n;
+    const F = this.total;
+    const T = this.t[depth];
+    const slope = this.slopes[depth];
+    const dj = dx * pl[o] + dy * pl[o + 1] + dz * pl[o + 2];
+    if (!same)
+      for (let i = 0; i < this.total && c > 2; i++) {
+        const di = slope[i];
+        if (i === j || di <= 1e-4) continue;
+        let cut = false;
+        for (let v = 0; v < n && !cut; v++) cut = T[v * F + i] < T[v * F + j];
+        if (!cut) continue;
+        const q = i * 4;
+        // SIDE
+        // t of j minus t of i, linear over the polygon
+        const gx = pl[q] / di - pl[o] / dj;
+        const gy = pl[q + 1] / di - pl[o + 1] / dj;
+        const gz = pl[q + 2] / di - pl[o + 2] / dj;
+        const g0 = pl[o + 3] / dj - pl[q + 3] / di;
+        let out = 0;
+        let ax = A[c * 3 - 3];
+        let ay = A[c * 3 - 2];
+        let az = A[c * 3 - 1];
+        let sa = g0 + ax * gx + ay * gy + az * gz;
+        for (let v = 0; v < c; v++) {
+          const bx = A[v * 3];
+          const by = A[v * 3 + 1];
+          const bz = A[v * 3 + 2];
+          const sb = g0 + bx * gx + by * gy + bz * gz;
+          if (sa <= 0 !== sb <= 0 && out < MAX_POLY) {
+            const t = sa / (sa - sb);
+            B[out * 3] = ax + (bx - ax) * t;
+            B[out * 3 + 1] = ay + (by - ay) * t;
+            B[out * 3 + 2] = az + (bz - az) * t;
+            out++;
+          }
+          if (sb <= 0 && out < MAX_POLY) {
+            B[out * 3] = bx;
+            B[out * 3 + 1] = by;
+            B[out * 3 + 2] = bz;
+            out++;
+          }
+          ax = bx;
+          ay = by;
+          az = bz;
+          sa = sb;
+        }
+        c = out;
+        const s = A;
+        A = B;
+        B = s;
+      }
+    const Q = this.polys[depth + 1];
+    for (let v = 0; v < c; v++) {
+      const x = A[v * 3];
+      const y = A[v * 3 + 1];
+      const z = A[v * 3 + 2];
+      const t = (pl[o + 3] - x * pl[o] - y * pl[o + 1] - z * pl[o + 2]) / dj;
+      Q[v * 3] = x + dx * t;
+      Q[v * 3 + 1] = y + dy * t;
+      Q[v * 3 + 2] = z + dz * t;
+    }
+    return c;
+  }
+
+  // LEAVE
+  // refracted part lands, reflected part goes on
+  private leave(
+    depth: number,
+    n: number,
+    j: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    gain: number,
+    w: number,
+    run: number,
+  ) {
+    if (j === 0) return;
+    const pl = this.planes;
+    const nx = pl[j * 4];
+    const ny = pl[j * 4 + 1];
+    const nz = pl[j * 4 + 2];
+    const ior = GLASS.ior;
+    const ci = dx * nx + dy * ny + dz * nz;
+    const k = 1 - ior * ior * (1 - ci * ci);
+    let fi = 1;
+    this.path[depth + 1] = j;
+    if (k > 1e-4) {
+      const ct = Math.sqrt(k);
+      fi = fresnel(ct, ior);
+      const a = ct - ior * ci;
+      const g = gain * (1 - fi) * (ci / ct);
+      if (w * (1 - fi) > this.min)
+        this.land(
+          depth + 1,
+          n,
+          dx * ior + a * nx,
+          dy * ior + a * ny,
+          dz * ior + a * nz,
+          g,
+          run,
+          depth,
+          dx,
+          dy,
+          dz,
+        );
+    }
+    if (depth + 2 > MAX_DEPTH || w * fi < this.min * 2) return;
+    this.step(
+      depth + 1,
+      n,
+      dx - 2 * ci * nx,
+      dy - 2 * ci * ny,
+      dz - 2 * ci * nz,
+      gain * fi,
+      w * fi,
+      run,
+    );
+  }
+
+  // BEND
+  // the same face path at another index, false when the exit is closed to it
+  private bend(out: Float32Array, hops: number, ior: number) {
+    const pl = this.planes;
+    let x = this.sun[0];
+    let y = this.sun[1];
+    let z = this.sun[2];
+    for (let i = 0; i <= hops + 1; i++) {
+      const o = this.path[i] * 4;
+      const nx = pl[o];
+      const ny = pl[o + 1];
+      const nz = pl[o + 2];
+      const c = x * nx + y * ny + z * nz;
+      const last = i === hops + 1;
+      let s = 1;
+      let a = -2 * c;
+      if (i === 0) {
+        s = 1 / ior;
+        a = -c / ior - Math.sqrt(1 - (1 - c * c) / (ior * ior));
+      } else if (last) {
+        const k = 1 - ior * ior * (1 - c * c);
+        if (k < 1e-4) return false;
+        s = ior;
+        a = Math.sqrt(k) - ior * c;
+      }
+      x = x * s + a * nx;
+      y = y * s + a * ny;
+      z = z * s + a * nz;
+    }
+    out[0] = x;
+    out[1] = y;
+    out[2] = z;
+    const m = this.m;
+    return m[2] * x + m[5] * y + m[8] * z < -MIN_Z * 0.7;
+  }
+
+  // SPLIT
+  // extra copies of the bands so each overlaps the next along the spread
+  private split(P: Float32Array, n: number, dx: number, dy: number, dz: number, ez: number) {
+    const { m, red, violet } = this;
+    const t = -this.cz / ez;
+    const gx = red[0] - violet[0];
+    const gy = red[1] - violet[1];
+    const gz = red[2] - violet[2];
+    const ez2 = m[2] * gx + m[5] * gy + m[8] * gz;
+    const ex = m[0] * dx + m[3] * dy + m[6] * dz;
+    const ey = m[1] * dx + m[4] * dy + m[7] * dz;
+    // SMEAR
+    // how far the spread carries one point along the wall
+    const sx = (m[0] * gx + m[3] * gy + m[6] * gz - (ex / ez) * ez2) * t;
+    const sy = (m[1] * gx + m[4] * gy + m[7] * gz - (ey / ez) * ez2) * t;
+    const far = Math.hypot(sx, sy);
+    if (far < 1e-5) return 1;
+    let lo = 1e9;
+    let hi = -1e9;
+    for (let i = 0; i < n; i++) {
+      const x = P[i * 3];
+      const y = P[i * 3 + 1];
+      const z = P[i * 3 + 2];
+      const wz = m[2] * x + m[5] * y + m[8] * z;
+      const u = m[0] * x + m[3] * y + m[6] * z - (ex / ez) * wz;
+      const v = m[1] * x + m[4] * y + m[7] * z - (ey / ez) * wz;
+      const s = (u * sx + v * sy) / far;
+      if (s < lo) lo = s;
+      if (s > hi) hi = s;
+    }
+    const gap = Math.min((hi - lo) / OVERLAP, STEP_M);
+    const need = far / (this.bands * Math.max(gap, 1e-4));
+    return Math.max(1, Math.min(MAX_SPLIT, Math.ceil(need)));
   }
 
   // LAND
-  // refract out and hit the wall (this.hit); returns dir z, negative toward the wall
   private land(
-    wx: number,
-    wy: number,
-    wz: number,
+    b: number,
+    n: number,
     dx: number,
     dy: number,
     dz: number,
-    mx: number,
-    my: number,
-    mz: number,
-    ci: number,
-    ior: number,
+    gain: number,
+    run: number,
+    hops: number,
+    ix: number,
+    iy: number,
+    iz: number,
   ) {
-    const rot = this.r;
-    const k = 1 - ior * ior * (1 - ci * ci);
-    if (k <= 0) return 1;
-    const m = Math.sqrt(k) - ior * ci;
-    const lx = ior * dx + m * mx;
-    const ly = ior * dy + m * my;
-    const lz = ior * dz + m * mz;
-    const gx = rot[0] * lx + rot[3] * ly + rot[6] * lz;
-    const gy = rot[1] * lx + rot[4] * ly + rot[7] * lz;
-    const gz = rot[2] * lx + rot[5] * ly + rot[8] * lz;
-    if (gz > -1e-3) return 1;
-    const t = -wz / gz;
-    this.hit[0] = wx + gx * t;
-    this.hit[1] = wy + gy * t;
-    this.dirX = gx;
-    this.dirY = gy;
-    return gz;
+    const m = this.m;
+    const ez = m[2] * dx + m[5] * dy + m[8] * dz;
+    if (ez > -MIN_Z) return;
+    const bright = (gain * this.lit * -ez) / -SUN[2];
+    if (bright < this.min) return;
+    const { red, violet } = this;
+    const half = GLASS.spread / 2;
+    const r = hops >= 0 && this.bend(red, hops, GLASS.ior - half);
+    const v = r && this.bend(violet, hops, GLASS.ior + half);
+    if (!r || !v) {
+      red[0] = violet[0] = dx;
+      red[1] = violet[1] = dy;
+      red[2] = violet[2] = dz;
+    }
+    const d = this.data;
+    const P = this.polys[b];
+    // SPREAD
+    // fades a patch too small to bridge the gap between its bands
+    const t = -this.cz / ez;
+    const sep = Math.hypot(red[0] - violet[0], red[1] - violet[1], red[2] - violet[2]) * t;
+    const fill = sep > 0 ? Math.sqrt(this.area(P, n)) / (sep / this.bands) : 9;
+    if (fill < 0.5) return;
+    const thin = Math.min(1, fill * fill);
+    const parts = sep > 0 ? this.split(P, n, dx, dy, dz, ez) : 1;
+    const mist = GLASS.cloud * 0.13 * run;
+    for (let k = 0; k < parts; k++)
+      for (let i = 1; i < n - 1 && this.count < MAX_TRIS; i++) {
+        const o = this.count++ * BEAM_FLOATS;
+        for (let a = 0; a < 3; a++) {
+          d[o + a] = P[a];
+          d[o + 3 + a] = P[i * 3 + a];
+          d[o + 6 + a] = P[i * 3 + 3 + a];
+          d[o + 9 + a] = red[a];
+          d[o + 12 + a] = violet[a];
+          d[o + 18 + a] = (thin / parts) * bright * Math.exp(-run * GLASS.absorb[a] - mist);
+        }
+        d[o + 15] = ix;
+        d[o + 16] = iy;
+        d[o + 17] = iz;
+        d[o + 21] = k / parts;
+        d[o + 22] = 1 / parts;
+      }
   }
 }
 
-function smooth(a: number, b: number, x: number) {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-}
-
-function fresnel(c: number) {
-  return 0.05 + 0.95 * (1 - c) ** 5;
-}
-
-function hash(n: number) {
-  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
-  return x - Math.floor(x);
+// FRESNEL
+// c is the cosine on the air side
+function fresnel(c: number, ior: number) {
+  const g = Math.sqrt(ior * ior - 1 + c * c);
+  const a = (g - c) / (g + c);
+  const b = (c * (g + c) - 1) / (c * (g - c) + 1);
+  return 0.5 * a * a * (1 + b * b);
 }

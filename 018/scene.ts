@@ -10,11 +10,15 @@ export const SCENE = {
   fovDeg: 30,
   fitH: 3.0,
   fitW: 2.1,
-  crystalZ: 0.78,
-  restY: 0.5,
-  length: 2.4,
-  ior: 1.544,
-  spread: 0.05, // change dispersion here, real quartz is ~0.015
+  ballZ: 0.76,
+  radius: 0.22,
+  arm: 0.276,
+  ringAt: 0.256,
+  ringR: 0.02,
+  capAngle: 0.26,
+  pivotX: -0.32,
+  restY: 0.32,
+  tallRestY: 0.1,
 };
 
 // SHAFTS

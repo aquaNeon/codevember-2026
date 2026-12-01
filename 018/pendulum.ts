@@ -1,272 +1,275 @@
-import { Beams, STRIDE } from "./beams";
+import {
+  AddEquation,
+  BufferAttribute,
+  BufferGeometry,
+  CustomBlending,
+  DoubleSide,
+  DynamicDrawUsage,
+  GLSL3,
+  Group,
+  HalfFloatType,
+  InstancedBufferGeometry,
+  InstancedInterleavedBuffer,
+  InstancedMesh,
+  InterleavedBufferAttribute,
+  LatheGeometry,
+  LinearFilter,
+  LinearMipmapLinearFilter,
+  Matrix3,
+  Matrix4,
+  Mesh,
+  NearestFilter,
+  NoBlending,
+  OneFactor,
+  PerspectiveCamera,
+  PlaneGeometry,
+  RawShaderMaterial,
+  RGFormat,
+  Scene,
+  TorusGeometry,
+  Vector2,
+  Vector3,
+  WebGLRenderTarget,
+  WebGLRenderer,
+  type IUniform,
+  type ShaderMaterialParameters,
+} from "three";
+import { BEAM_FLOATS, Beams } from "./beams";
+import { Chain, NODES } from "./chain";
 import { crystal, type Crystal } from "./crystal";
-import { Follow, Osc, orient } from "./motion";
+import { BODY_CAST_FS, FACET_VS, PATCH_FS, PATCH_WALL_FS, facetFs, patchVs, split } from "./facets";
 import { SCENE, SUN, sunlit } from "./scene";
 import {
-  BLIT_FS,
-  CRYSTAL_VS,
+  BAKE_FS,
+  CAST_FS,
+  CAST_LINK_VS,
+  CAST_VS,
   FULL_VS,
-  LINE_FS,
-  LINE_VS,
-  SHADE_FS,
-  SHADOW_FS,
-  SHADOW_VS,
-  CAUSTIC_FS,
-  causticVs,
-  SPOT_FS,
-  SPOT_VS,
-  GLINT_FS,
-  GLINT_VS,
-  WALL_FS,
-  crystalFs,
+  LINK_VS,
+  METAL_FS,
+  METAL_VS,
+  WALL_VS,
+  WIDE_M,
+  WIDE_PX,
 } from "./shaders";
 
 const MAX_DPR = 2;
 const MAX_DT_S = 1 / 20;
-const PERIOD_S = 2.8; // change swing period here
-const TWIST_PERIOD_S = 7.5;
-const SWING_HALF_S = 14;
-const TWIST_HALF_S = 9;
-const MAX_DEPTH_RAD = 0.22;
-const MAX_W_RAD_S = 6.5; // change for wilder loops
-const STEP_S = 1 / 240;
-const POINTER_TAU_S = 0.035;
-const POINTER_STALE_MS = 80;
+const MASK_DPR = 1.25;
+const MASK_SAMPLES = 4;
+const MASK_BLUR_PX = 1.7;
 const PIVOT_CLEAR_M = 0.05;
-const TALL_REST_Y = 0.26;
-const SEEN_TAU_S = 0.07;
-const MAX_TWIST_RAD = 4;
-const FOLLOW_W = 16;
-const TWIST_KICK = 0.25;
-const TAP_SPIN = 2.4;
-const KEY_PUSH = 0.45;
-const RING_R = 0.014;
-const LINK_M = 0.011;
-const DOTS = 7;
-const SETTLE = 1e-4;
-const BOUNCES = 3;
+const START_RAD = -0.27; // change the opening pull here
+const START_YAW = 0.5;
+const START_YAW_V = 1.5;
 
-// IDLE
-// faint sway and slow turn that never quite repeat
-const IDLE = { x: 0.014, z: 0.01, twist: 0.32 };
+// YAW
+const YAW_W = (Math.PI * 2) / 6.5;
+const YAW_HALF_S = 5;
+const YAW_FRICTION = 0.006;
+const YAW_MAX_V = 9;
+const SPIN_V = 4.2; // change spin strength here
+const DRAG_TWIST = 0.5;
+const YAW_STILL = 0.004;
 
-const W_SWING = (Math.PI * 2) / PERIOD_S;
-const W2 = W_SWING * W_SWING;
-const DAMP = Math.LN2 / SWING_HALF_S;
-const W_TWIST = (Math.PI * 2) / TWIST_PERIOD_S;
+// LINKS
+const MAX_LINKS = 190;
+const LINK_PX = 4.6; // change chain weight here
+const MIN_LINK_M = 0.0136;
+const PITCH = 1.35;
+const WIRE = 0.25;
 
-// ATTRIBUTE SLOTS
-const SLOTS: Record<string, number> = {
-  aPos: 0,
-  aNormal: 1,
-  aEdge: 2,
-  aCorner: 0,
-  aGlint: 1,
-  aEnds: 1,
-  aLight: 2,
-  aLine: 1,
-  aColor: 2,
-  aAlong: 3,
-};
+// GESTURE
+const POINTER_TAU_S = 0.03;
+const POINTER_STALE_MS = 80;
+const THROW_K = 0.6; // change throw strength here
+const NUDGE_M_S = 1.1;
+const KEY_PUSH = 0.9;
 
-const LINE_FLOATS = 11;
-const GLINTS = 5;
-const GLINT_COS = Math.cos((14 * Math.PI) / 180);
-const GLINT_PX = 34;
-const RING_SEGS = 14;
-const SHADOW_QUADS = 2 + RING_SEGS;
-const LINE_QUADS = SHADOW_QUADS * 2;
-const PENUMBRA_PX = 1.3;
+// DROP
+const LIFT_S = 0.9;
+const HANG_S = 0.35;
+const LIFT = 0.42;
+const LIFT_X = 0.2;
+
+const _m = new Matrix4();
+const _t = new Matrix4();
+const RING = (NODES - 2) * 3;
+const BALL = (NODES - 1) * 3;
+
+type U = Record<string, IUniform>;
 
 export class Pendulum {
-  private gl: WebGL2RenderingContext;
-  private c: Crystal;
-  private beams: Beams;
-  private progs: WebGLProgram[] = [];
-  private u: Record<string, WebGLUniformLocation | null> = {};
-  private wallP: WebGLProgram;
-  private blitP: WebGLProgram;
-  private wallTex: WebGLTexture;
-  private wallFb: WebGLFramebuffer;
-  private maskTex: WebGLTexture;
-  private maskFb: WebGLFramebuffer;
-  private shadeP: WebGLProgram;
-  private shadowP: WebGLProgram;
-  private causticP: WebGLProgram;
-  private spotP: WebGLProgram;
-  private lineP: WebGLProgram;
-  private crystalP: WebGLProgram;
-  private crystalVao: WebGLVertexArrayObject;
-  private spotVao: WebGLVertexArrayObject;
-  private glintVao: WebGLVertexArrayObject;
-  private glintBuf: WebGLBuffer;
-  private glintP: WebGLProgram;
-  private glints = new Float32Array(GLINTS * 4);
-  private glintN = 0;
-  private lineVao: WebGLVertexArrayObject;
-  private spotBuf: WebGLBuffer;
-  private lineBuf: WebGLBuffer;
-  private buffers: WebGLBuffer[] = [];
-  private parallel: boolean;
-  private compiled = false;
+  onShown: () => void = () => {};
+  onLost: () => void = () => {};
+
+  private renderer: WebGLRenderer;
+  private camera = new PerspectiveCamera(SCENE.fovDeg, 1, 0.1, 20);
+  private scene = new Scene();
+  private castScene = new Scene();
+  private causticScene = new Scene();
+  private bakeScene = new Scene();
+  private bakeMesh: Mesh;
+  private wall: Mesh;
+  private fob = new Group();
+  private fobCast = new Group();
+  private links: InstancedMesh;
+  private castLinks: InstancedMesh;
+  private bake: WebGLRenderTarget;
+  private wide: WebGLRenderTarget;
+  private mask: WebGLRenderTarget;
+  private patch: WebGLRenderTarget;
+  private rot = new Matrix3();
+  private body: Mesh | null = null;
+  private beams: Beams | null = null;
+  private beamMesh: InstancedBufferGeometry | null = null;
+  private beamData: InstancedInterleavedBuffer | null = null;
+  private lite: boolean;
+  private yaw: number;
+  private yawV = 0;
+  private u: U;
+  private bakeHalf = new Vector2();
+  private half = new Vector2(1, 1);
+  private at = new Vector3();
+  private axis = new Vector3(0, 1, 0);
+  private eye = new Vector3();
+  private maskPx = new Vector2();
+  private trash: { dispose: () => void }[] = [];
+
+  private chain: Chain;
+  private low: number;
+
+  private linkW = MIN_LINK_M;
+  private linkN = 0;
+  private pivotY = 1;
+  private restY: number = SCENE.restY;
 
   private raf = 0;
   private last = 0;
   private visible = false;
   private sized = false;
-  private drawn = false;
-  private reducedMotion: boolean;
+  private shown = false;
+  private compiled = false;
+  private dead = false;
+  private reduced: boolean;
+  private rect = { width: 1, height: 1, dpr: 1 };
   private cleanups: (() => void)[] = [];
 
-  // VIEW
-  private vp = new Float32Array(16);
-  private half = new Float32Array(2);
-  private dist = 1;
-  private tanHalf = Math.tan((SCENE.fovDeg * Math.PI) / 360);
-  private rect = { width: 1, height: 1, dpr: 1 };
-
-  // POSE
-  private t = 0;
-  // SWING
-  // full pendulum, stepped, so a hard throw goes over the top
-  private th = 0.05;
-  private om = 0;
-  private seen = 0;
-  private shadowX = 0;
-  private shadowY = 0;
-  private sz = new Osc(W_SWING * 1.012, DAMP, MAX_DEPTH_RAD);
-  private len: number = SCENE.length;
-  private pivotY = SCENE.restY + SCENE.length;
-  private tw = new Osc(W_TWIST, Math.LN2 / TWIST_HALF_S, MAX_TWIST_RAD);
-  private fx = new Follow(FOLLOW_W);
-  private fz = new Follow(FOLLOW_W);
-  private ax = 0;
-  private az = 0;
-  private twist = 0;
-  private rot = new Float32Array(9);
-  private at = new Float32Array(3);
-  private eye = new Float32Array(3);
-  private lines: Float32Array;
-  private ink = new Float32Array(2);
-
-  // GESTURE
+  // GRAB
   private held = false;
-  private targetX = 0;
-  private lastA = 0;
+  private offX = 0;
+  private offY = 0;
+  private px = 0;
+  private py = 0;
   private lastMs = 0;
-  private pw = 0;
+  private vx = 0;
+  private vy = 0;
+  private auto = -1;
+  private fromX = 0;
+  private fromY = 0;
 
-  onShown: () => void = () => {};
-  onLost: () => void = () => {};
-
-  constructor(
-    private canvas: HTMLCanvasElement | OffscreenCanvas,
-    reduced: boolean,
-  ) {
-    const gl = canvas.getContext("webgl2", {
+  constructor(canvas: HTMLCanvasElement | OffscreenCanvas, reduced: boolean, lite: boolean) {
+    this.reduced = reduced;
+    this.lite = lite;
+    this.yaw = START_YAW;
+    if (!reduced) this.yawV = START_YAW_V;
+    const r = new WebGLRenderer({
+      canvas,
       antialias: true,
       alpha: false,
-      depth: false,
       stencil: false,
       powerPreference: "default",
     });
-    if (!gl) throw new Error("webgl2 unavailable");
-    this.gl = gl;
-    this.reducedMotion = reduced;
+    if (
+      !r.extensions.has("EXT_color_buffer_float") &&
+      !r.extensions.has("EXT_color_buffer_half_float")
+    )
+      throw new Error("no float targets");
+    r.debug.checkShaderErrors = import.meta.env.DEV;
+    r.autoClear = false;
+    r.setClearColor(0x000000, 0);
+    r.setPixelRatio(1);
+    this.renderer = r;
 
-    // PROGRAMS
-    // KHR_parallel_shader_compile where available; status checked before the first frame
-    this.parallel = !!gl.getExtension("KHR_parallel_shader_compile");
-    this.c = crystal();
-    this.beams = new Beams(this.c, DOTS);
-    this.wallP = this.program(FULL_VS, WALL_FS);
-    this.blitP = this.program(FULL_VS, BLIT_FS);
-    this.shadowP = this.program(SHADOW_VS, SHADOW_FS);
-    this.shadeP = this.program(FULL_VS, SHADE_FS);
-    this.causticP = this.program(causticVs(this.c.faces, this.c.height), CAUSTIC_FS);
-    this.spotP = this.program(SPOT_VS, SPOT_FS);
-    this.glintP = this.program(GLINT_VS, GLINT_FS);
-    this.lineP = this.program(LINE_VS, LINE_FS);
-    this.crystalP = this.program(CRYSTAL_VS, crystalFs(this.c.faces, this.c.height));
+    // SOLID
+    const c = crystal();
+    this.low = c.low;
+    this.chain = new Chain({ planes: c.planes, count: c.count, bound: c.bound, cap: 0.02 });
 
-    // CRYSTAL MESH
-    this.crystalVao = gl.createVertexArray();
-    gl.bindVertexArray(this.crystalVao);
-    this.attrib(this.c.pos, 0, 3);
-    this.attrib(this.c.normal, 1, 3);
-    this.attrib(this.c.edge, 2, 1);
+    // TARGETS
+    this.bake = this.target(4, 4, { minFilter: NearestFilter, magFilter: NearestFilter });
+    this.wide = this.target(WIDE_PX, WIDE_PX, {
+      minFilter: LinearMipmapLinearFilter,
+      generateMipmaps: true,
+    });
+    this.mask = this.target(4, 4, { format: RGFormat, samples: MASK_SAMPLES });
+    this.patch = this.target(4, 4, {
+      type: HalfFloatType,
+      samples: MASK_SAMPLES,
+      minFilter: LinearMipmapLinearFilter,
+      generateMipmaps: true,
+    });
 
-    // SPOTS
-    this.spotVao = gl.createVertexArray();
-    gl.bindVertexArray(this.spotVao);
-    this.attrib(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), 0, 2);
-    this.spotBuf = this.buffer(this.beams.data.byteLength, gl.DYNAMIC_DRAW);
-    const sb = STRIDE * 4;
-    for (const [slot, size, off] of [
-      [1, 4, 0],
-      [2, 3, 16],
-    ]) {
-      gl.enableVertexAttribArray(slot);
-      gl.vertexAttribPointer(slot, size, gl.FLOAT, false, sb, off);
-      gl.vertexAttribDivisor(slot, 1);
+    this.u = {
+      uBall: { value: this.at },
+      uEye: { value: this.eye },
+      uMaskPx: { value: this.maskPx },
+      uLit: { value: 0 },
+      uBake: { value: this.bake.texture },
+      uWide: { value: this.wide.texture },
+      uMask: { value: this.mask.texture },
+      uPatch: { value: this.patch.texture },
+      uRot: { value: this.rot },
+      uPlanes: { value: null },
+    };
+
+    // FULLSCREEN
+    // one triangle from gl_VertexID
+    const tri = this.keep(new BufferGeometry());
+    tri.setDrawRange(0, 3);
+    const bakeM = this.mat(FULL_VS, BAKE_FS, { uHalf: { value: this.bakeHalf } });
+    this.bakeMesh = pin(new Mesh(tri, bakeM));
+    this.bakeScene.add(this.bakeMesh);
+    // WALL
+    this.wall = pin(
+      new Mesh(this.keep(new PlaneGeometry(2, 2)), this.mat(WALL_VS, PATCH_WALL_FS, this.u)),
+    );
+    this.scene.add(this.wall);
+
+    // METAL
+    const solid = { depthTest: true, depthWrite: true };
+    const metal = this.mat(METAL_VS, METAL_FS, this.u, { ...solid, side: DoubleSide });
+    const cast = this.mat(CAST_VS, CAST_FS, {}, { side: DoubleSide });
+    const ring = this.keep(new TorusGeometry(SCENE.ringR, 0.0038, 8, 28));
+    ring.translate(0, SCENE.ringAt, 0);
+    const collar = this.keep(cap());
+    collar.scale(0.6, 1, 0.6);
+    for (const g of [collar, ring]) {
+      this.fob.add(pin(new Mesh(g, metal)));
+      this.fobCast.add(pin(new Mesh(g, cast)));
     }
+    this.fob.matrixAutoUpdate = false;
+    this.fobCast.matrixAutoUpdate = false;
+    this.scene.add(this.fob);
+    this.castScene.add(this.fobCast);
 
-    // GLINTS
-    this.glintVao = gl.createVertexArray();
-    gl.bindVertexArray(this.glintVao);
-    this.attrib(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), 0, 2);
-    this.glintBuf = this.buffer(this.glints.byteLength, gl.DYNAMIC_DRAW);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 16, 0);
-    gl.vertexAttribDivisor(1, 1);
+    // CHAIN
+    const link = this.keep(new TorusGeometry(0.5 - WIRE / 2, WIRE / 2, 5, 14));
+    link.scale(1, (PITCH + WIRE * 2) / 1, 1);
+    link.computeVertexNormals();
+    this.links = new InstancedMesh(link, this.mat(LINK_VS, METAL_FS, this.u, solid), MAX_LINKS);
+    this.links.instanceMatrix.setUsage(DynamicDrawUsage);
+    this.castLinks = new InstancedMesh(
+      link,
+      this.mat(CAST_LINK_VS, CAST_FS, {}, { side: DoubleSide }),
+      MAX_LINKS,
+    );
+    this.castLinks.instanceMatrix = this.links.instanceMatrix;
+    this.scene.add(pin(this.links));
+    this.castScene.add(pin(this.castLinks));
 
-    // LINES
-    this.lines = new Float32Array(LINE_QUADS * 6 * LINE_FLOATS);
-    this.lineVao = gl.createVertexArray();
-    gl.bindVertexArray(this.lineVao);
-    this.lineBuf = this.buffer(this.lines.byteLength, gl.DYNAMIC_DRAW);
-    const lb = LINE_FLOATS * 4;
-    for (const [slot, size, off] of [
-      [0, 3, 0],
-      [1, 3, 12],
-      [2, 4, 24],
-      [3, 1, 40],
-    ]) {
-      gl.enableVertexAttribArray(slot);
-      gl.vertexAttribPointer(slot, size, gl.FLOAT, false, lb, off);
-    }
-    gl.bindVertexArray(null);
-
-    // WALL TEXTURE
-    // drawn on resize; read by everything on or looking at the wall
-    this.wallTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.wallTex);
-    // MIPS
-    // blurred wall through the stone in one texture read
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.wallFb = gl.createFramebuffer();
-    // SHADOW MASK
-    // all occluders, max blending so they join as one
-    this.maskTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.maskFb = gl.createFramebuffer();
-
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.enable(gl.CULL_FACE);
-    gl.clearColor(0, 0, 0, 0);
-
-    // FIRST FRAME
-    // start mid-turn so light is already on the wall
-    this.tw.set(0, 0.35, 0.4);
-    this.sz.set(0, 0, 0.04);
+    // CRYSTAL
+    this.cut(c, solid);
 
     const onLost = (e: Event) => {
       e.preventDefault();
@@ -276,13 +279,81 @@ export class Pendulum {
     };
     canvas.addEventListener("webglcontextlost", onLost);
     this.cleanups.push(() => canvas.removeEventListener("webglcontextlost", onLost));
+
+    // COMPILE
+    // parallel where available, before the first frame
+    const scenes = [this.bakeScene, this.causticScene, this.castScene, this.scene];
+    Promise.all(scenes.map((s) => r.compileAsync(s, this.camera))).then(() => {
+      if (this.dead) return;
+      this.compiled = true;
+      this.wake();
+    });
   }
 
-  // PUBLIC
-  spin(dir = 1) {
-    this.kick(0, 0, TAP_SPIN * dir);
+  // CUT
+  private cut(c: Crystal, solid: ShaderMaterialParameters) {
+    this.u.uPlanes.value = c.planes;
+    const mesh = this.keep(c.mesh);
+    this.body = pin(new Mesh(mesh, this.mat(FACET_VS, facetFs(c.count, this.lite), this.u, solid)));
+    this.scene.add(this.body);
+    const cast = pin(new Mesh(mesh, this.mat(CAST_VS, BODY_CAST_FS, {}, { side: DoubleSide })));
+    cast.renderOrder = -1;
+    this.fobCast.add(cast);
+    const { data, bands } = split(this.lite);
+    const light = this.mat(patchVs(bands), PATCH_FS, this.u, {
+      blending: CustomBlending,
+      blendEquation: AddEquation,
+      blendSrc: OneFactor,
+      blendDst: OneFactor,
+      side: DoubleSide,
+    });
+    this.beams = new Beams(c.planes, c.count, c.polys, this.lite);
+    this.beamData = new InstancedInterleavedBuffer(this.beams.data, BEAM_FLOATS).setUsage(
+      DynamicDrawUsage,
+    );
+    this.beamMesh = this.keep(new InstancedBufferGeometry());
+    this.beamMesh.setAttribute("position", new BufferAttribute(data, 3));
+    ["aA", "aB", "aC", "aRed", "aViolet", "aIn", "aLight", "aBand"].forEach((name, i) => {
+      if (this.beamData)
+        this.beamMesh?.setAttribute(name, new InterleavedBufferAttribute(this.beamData, 3, i * 3));
+    });
+    this.causticScene.add(pin(new Mesh(this.beamMesh, light)));
   }
 
+  // SETUP
+  private keep<T extends { dispose: () => void }>(x: T) {
+    this.trash.push(x);
+    return x;
+  }
+
+  private target(w: number, h: number, opts: ConstructorParameters<typeof WebGLRenderTarget>[2]) {
+    return this.keep(
+      new WebGLRenderTarget(w, h, {
+        minFilter: LinearFilter,
+        magFilter: LinearFilter,
+        depthBuffer: false,
+        generateMipmaps: false,
+        ...opts,
+      }),
+    );
+  }
+
+  private mat(vs: string, fs: string, uniforms: U, extra: ShaderMaterialParameters = {}) {
+    return this.keep(
+      new RawShaderMaterial({
+        glslVersion: GLSL3,
+        vertexShader: vs,
+        fragmentShader: fs,
+        uniforms,
+        depthTest: false,
+        depthWrite: false,
+        blending: NoBlending,
+        ...extra,
+      }),
+    );
+  }
+
+  // HOST
   size(width: number, height: number, dpr: number) {
     this.rect.width = width || 1;
     this.rect.height = height || 1;
@@ -298,811 +369,436 @@ export class Pendulum {
   }
 
   motion(reduced: boolean) {
-    this.reducedMotion = reduced;
+    this.reduced = reduced;
+    if (!reduced && !this.held) {
+      this.chain.calm = false;
+      this.chain.held = false;
+    }
     this.wake();
-  }
-
-  get period() {
-    return PERIOD_S;
-  }
-
-  // GL SETUP
-  private program(vs: string, fs: string) {
-    const gl = this.gl;
-    const p = gl.createProgram();
-    for (const [type, src] of [
-      [gl.VERTEX_SHADER, vs],
-      [gl.FRAGMENT_SHADER, fs],
-    ] as const) {
-      const s = gl.createShader(type);
-      if (!s) throw new Error("shader");
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      gl.attachShader(p, s);
-      gl.deleteShader(s);
-    }
-    for (const name in SLOTS)
-      if (vs.includes(` ${name};`)) gl.bindAttribLocation(p, SLOTS[name], name);
-    gl.linkProgram(p);
-    this.progs.push(p);
-    return p;
-  }
-
-  // LINK
-  // lazy, after parallel compile: status check and uniform lookups
-  private link() {
-    const gl = this.gl;
-    for (const p of this.progs) {
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-        const log = gl.getProgramInfoLog(p);
-        throw new Error(`link: ${log}`);
-      }
-    }
-    const find = (key: string, p: WebGLProgram, name: string) =>
-      (this.u[key] = gl.getUniformLocation(p, name));
-    find("wHalf", this.wallP, "uHalf");
-    for (const [k, p] of [
-      ["s", this.shadowP],
-      ["k", this.causticP],
-      ["c", this.crystalP],
-    ] as const) {
-      find(`${k}VP`, p, "uVP");
-      find(`${k}Rot`, p, "uRot");
-      find(`${k}Pos`, p, "uPos");
-    }
-    find("cEye", this.crystalP, "uEye");
-    find("cHalf", this.crystalP, "uHalf");
-    find("pVP", this.spotP, "uVP");
-    find("gVP", this.glintP, "uVP");
-    find("gSize", this.glintP, "uSize");
-    find("kPx", this.causticP, "uPx2");
-    find("hStep", this.shadeP, "uStep");
-    find("lVP", this.lineP, "uVP");
-    gl.useProgram(this.lineP);
-    gl.uniform1f(gl.getUniformLocation(this.lineP, "uLink"), LINK_M);
-    // SAMPLERS
-    // wall on unit 0, mask on unit 1
-    for (const p of [this.blitP, this.shadeP, this.causticP, this.crystalP]) {
-      gl.useProgram(p);
-      gl.uniform1i(gl.getUniformLocation(p, "uWall"), 0);
-      gl.uniform1i(gl.getUniformLocation(p, "uMask"), 1);
-    }
-    for (const p of [this.causticP, this.crystalP]) {
-      gl.useProgram(p);
-      gl.uniform4fv(gl.getUniformLocation(p, "uPlanes[0]"), this.c.planes);
-      gl.uniform1i(gl.getUniformLocation(p, "uFaces"), this.c.faces);
-    }
-    gl.uniform1i(gl.getUniformLocation(this.crystalP, "uBounces"), BOUNCES);
-    this.compiled = true;
-  }
-
-  private ready() {
-    if (this.compiled) return true;
-    if (this.parallel) {
-      const done = 0x91b1; // COMPLETION_STATUS_KHR
-      for (const p of this.progs) if (!this.gl.getProgramParameter(p, done)) return false;
-    }
-    this.link();
-    return true;
-  }
-
-  private buffer(data: Float32Array | number, usage: number) {
-    const gl = this.gl;
-    const b = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, b);
-    if (typeof data === "number") gl.bufferData(gl.ARRAY_BUFFER, data, usage);
-    else gl.bufferData(gl.ARRAY_BUFFER, data, usage);
-    this.buffers.push(b);
-    return b;
-  }
-
-  private attrib(data: Float32Array, slot: number, size: number) {
-    const gl = this.gl;
-    this.buffer(data, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(slot);
-    gl.vertexAttribPointer(slot, size, gl.FLOAT, false, 0, 0);
   }
 
   // INPUT
-  // pointer projected onto the plane the crystal hangs in
   private worldX(cx: number) {
-    const r = this.rect;
-    return (((cx / r.width) * 2 - 1) * this.half[0] * (this.dist - SCENE.crystalZ)) / this.dist;
+    const k = (this.eye.z - SCENE.ballZ) / this.eye.z;
+    return ((cx / this.rect.width) * 2 - 1) * this.half.x * k;
   }
 
   private worldY(cy: number) {
-    const r = this.rect;
-    return ((1 - (cy / r.height) * 2) * this.half[1] * (this.dist - SCENE.crystalZ)) / this.dist;
-  }
-
-  private angle(x: number, y: number) {
-    return Math.atan2(this.worldX(x), this.pivotY - this.worldY(y));
+    const k = (this.eye.z - SCENE.ballZ) / this.eye.z;
+    return (1 - (cy / this.rect.height) * 2) * this.half.y * k;
   }
 
   down(x: number, y: number, ms: number) {
-    const t = this.t;
-    const rm = this.reducedMotion;
-    this.fx.x = this.ax;
-    this.fz.x = this.az;
-    this.fx.v = rm ? 0 : this.om + idleV(t, IDLE.x, 0);
-    this.fz.v = rm ? 0 : this.sz.v(t) + idleV(t, IDLE.z, 1);
-    this.targetX = this.ax;
-    this.lastA = this.angle(x, y);
+    this.auto = -1;
+    this.px = this.worldX(x);
+    this.py = this.worldY(y);
+    const p = this.chain.p;
+    this.offX = p[BALL] - this.px;
+    this.offY = p[BALL + 1] - this.py;
+    this.vx = this.vy = 0;
     this.lastMs = ms;
-    this.pw = 0;
     this.held = true;
+    this.chain.held = true;
+    this.chain.calm = false;
+    this.hold(p[BALL], p[BALL + 1]);
     this.wake();
   }
 
-  // DRAG
-  // held stone follows the pointer angle round the pivot, any number of turns
+  // HOLD
+  // a held ball stays in view
+  private hold(x: number, y: number) {
+    const k = (this.eye.z - SCENE.ballZ) / this.eye.z;
+    const mx = Math.max(0.1, this.half.x * k - SCENE.radius);
+    const top = this.half.y * k - SCENE.arm;
+    const bottom = -this.half.y * k - this.low;
+    this.chain.aim(Math.max(-mx, Math.min(mx, x)), Math.max(bottom, Math.min(top, y)), SCENE.ballZ);
+  }
+
   move(x: number, y: number, ms: number) {
     if (!this.held) return;
-    const a = this.angle(x, y);
-    const da = wrap(a - this.lastA);
-    this.targetX += da;
-    this.lastA = a;
+    const wx = this.worldX(x);
+    const wy = this.worldY(y);
     const dt = (ms - this.lastMs) / 1000;
     if (dt > 0) {
-      this.pw += (da / dt - this.pw) * (1 - Math.exp(-dt / POINTER_TAU_S));
+      const k = 1 - Math.exp(-dt / POINTER_TAU_S);
+      this.vx += ((wx - this.px) / dt - this.vx) * k;
+      this.vy += ((wy - this.py) / dt - this.vy) * k;
+      if (!this.reduced) this.yawV += (wx - this.px) * DRAG_TWIST * 4;
       this.lastMs = ms;
+      this.px = wx;
+      this.py = wy;
     }
+    this.hold(wx + this.offX, wy + this.offY);
     this.wake();
   }
 
-  up(x: number, tap: boolean, ms: number) {
+  up(x: number, y: number, tap: boolean, ms: number) {
     if (!this.held) return;
     this.held = false;
-    const t = this.t;
-    if (this.reducedMotion) {
-      this.wake();
+    if (this.reduced) {
+      this.settle();
       return;
     }
-    // LET GO
-    // swing resumes from the release pose at the hand's speed
-    const idleMs = ms - this.lastMs;
-    const pw = idleMs > 0 ? this.pw * Math.exp(-idleMs / POINTER_STALE_MS) : this.pw;
-    const w = Math.abs(pw) > Math.abs(this.fx.v) ? pw : this.fx.v;
-    this.th = wrap(this.fx.x - idle(t, IDLE.x, 0));
-    this.om = clamp(w - idleV(t, IDLE.x, 0), MAX_W_RAD_S);
-    this.sz.set(t, this.fz.x - idle(t, IDLE.z, 1), this.fz.v - idleV(t, IDLE.z, 1));
-    let spin = clamp(w * TWIST_KICK, TAP_SPIN);
+    const stale = Math.exp(-Math.max(0, ms - this.lastMs) / POINTER_STALE_MS) * THROW_K;
+    this.chain.held = false;
+    this.chain.throw(this.vx * stale, this.vy * stale);
+    this.yawV += this.vx * stale * DRAG_TWIST;
     if (tap) {
-      const side = this.worldX(x) - this.at[0];
-      spin += TAP_SPIN * (side >= 0 ? 1 : -1);
+      this.yawV += SPIN_V * 0.5 * (this.worldX(x) >= this.chain.p[BALL] ? 1 : -1);
+      const dx = this.chain.p[BALL] - this.worldX(x);
+      const dy = this.chain.p[BALL + 1] - this.worldY(y);
+      const k = NUDGE_M_S / Math.max(Math.hypot(dx, dy), SCENE.radius * 0.6);
+      this.chain.push(dx * k, Math.max(dy * k, 0) * 0.6, -0.25);
     }
-    this.kick(0, 0, spin);
+    this.wake();
   }
 
   key(k: string) {
-    if (k === "ArrowLeft" || k === "ArrowRight")
-      this.kick(k === "ArrowLeft" ? -KEY_PUSH : KEY_PUSH, 0, 0);
-    else if (k === "ArrowUp" || k === "ArrowDown")
-      this.kick(0, k === "ArrowUp" ? -KEY_PUSH : KEY_PUSH, 0);
-    else if (k === "Enter" || k === " ") this.spin();
-    else return false;
-    return true;
+    if (k === "ArrowLeft") this.nudge(-KEY_PUSH, 0);
+    else if (k === "ArrowRight") this.nudge(KEY_PUSH, 0);
+    else if (k === "ArrowUp") this.nudge(0, -KEY_PUSH * 0.6);
+    else if (k === "ArrowDown") this.nudge(0, KEY_PUSH * 0.6);
+    else if (k === " ") this.spin();
+    else this.drop();
   }
 
-  private kick(vx: number, vz: number, vt: number) {
-    if (this.held || this.reducedMotion) return;
-    const t = this.t;
-    if (vx) this.om = clamp(this.om + vx, MAX_W_RAD_S);
-    if (vz) this.sz.set(t, this.sz.x(t), this.sz.v(t) + vz);
-    if (vt) this.tw.set(t, this.tw.x(t), this.tw.v(t) + vt);
+  private nudge(x: number, z: number) {
+    if (this.held || this.reduced || this.auto >= 0) return;
+    this.chain.push(x, 0, z);
     this.wake();
   }
 
-  // SWING STEP
-  // full pendulum in fixed substeps, stable at any frame rate
-  private swing(dt: number) {
-    const n = Math.ceil(dt / STEP_S);
-    const h = n ? dt / n : 0;
-    let th = this.th;
-    let om = this.om;
-    for (let i = 0; i < n; i++) {
-      om += (-W2 * Math.sin(th) - 2 * DAMP * om) * h;
-      if (om > MAX_W_RAD_S) om = MAX_W_RAD_S;
-      else if (om < -MAX_W_RAD_S) om = -MAX_W_RAD_S;
-      th += om * h;
+  // DROP
+  // lifts the ball, holds it a beat, lets go
+  drop() {
+    if (this.held || this.auto >= 0 || this.reduced || !this.compiled) return;
+    this.fromX = this.chain.p[BALL];
+    this.fromY = this.chain.p[BALL + 1];
+    this.auto = 0;
+    this.chain.held = true;
+    this.wake();
+  }
+
+  private lift(dt: number) {
+    if (this.auto < 0) return;
+    this.auto += dt;
+    if (this.auto >= LIFT_S + HANG_S) {
+      this.auto = -1;
+      this.chain.held = false;
+      return;
     }
-    if (th > Math.PI) th -= Math.PI * 2;
-    else if (th < -Math.PI) th += Math.PI * 2;
-    this.th = th;
-    this.om = om;
+    const t = Math.min(1, this.auto / LIFT_S);
+    const e = t * t * t * (t * (t * 6 - 15) + 10);
+    const side = this.fromX >= SCENE.pivotX ? LIFT_X : -LIFT_X;
+    const toX = SCENE.pivotX + side;
+    const toY = this.restY + this.chain.length * LIFT;
+    this.chain.aim(
+      this.fromX + (toX - this.fromX) * e,
+      this.fromY + (toY - this.fromY) * e,
+      SCENE.ballZ,
+    );
+  }
+
+  // SETTLE
+  // reduced motion: ease back to rest, no swing
+  private settle() {
+    this.chain.held = true;
+    this.chain.calm = true;
+    this.chain.aim(SCENE.pivotX, this.restY, SCENE.ballZ);
+    this.wake();
+  }
+
+  spin() {
+    if (this.reduced) return;
+    this.yawV += SPIN_V * (this.yawV < 0 ? -1 : 1);
+    this.wake();
   }
 
   // LOOP
   private wake() {
-    if (!this.raf && this.visible) this.raf = requestAnimationFrame(this.frame);
+    if (!this.raf && this.visible && !this.dead) this.raf = requestAnimationFrame(this.frame);
   }
 
   private frame = (now: number) => {
     this.raf = 0;
-    if (!this.visible) return;
-    if (!this.ready()) {
-      this.wake();
-      return;
-    }
+    if (!this.visible || this.dead || !this.compiled) return;
     const dt = this.last ? Math.min(MAX_DT_S, Math.max(0, now - this.last) / 1000) : 0;
     this.last = now;
     if (!this.sized) this.resize();
-
-    const moving = this.pose(dt);
+    this.lift(dt);
+    const turning = this.turn(dt);
+    const awake = this.chain.advance(dt, this.yaw);
+    this.pose();
     this.draw();
-    if (!this.drawn) {
-      this.drawn = true;
+    if (!this.shown) {
+      this.shown = true;
       this.onShown();
     }
-    if (moving) this.wake();
+    if (awake || turning) this.wake();
     else this.last = 0;
   };
 
+  // TURN
+  // torsion spring in fixed substeps
+  private turn(dt: number) {
+    const n = Math.ceil(dt * 240);
+    const h = n ? dt / n : 0;
+    const damp = (2 * Math.LN2) / YAW_HALF_S;
+    for (let i = 0; i < n; i++) {
+      let v = this.yawV + (-YAW_W * YAW_W * (this.yaw - START_YAW) - damp * this.yawV) * h;
+      const f = YAW_FRICTION * h;
+      v = Math.abs(v) > f ? v - Math.sign(v) * f : 0;
+      this.yawV = Math.max(-YAW_MAX_V, Math.min(YAW_MAX_V, v));
+      this.yaw += this.yawV * h;
+    }
+    return Math.abs(this.yawV) > YAW_STILL || Math.abs(this.yaw - START_YAW) > YAW_STILL * 3;
+  }
+
   // POSE
-  // true while anything still moves
-  private pose(dt: number) {
-    const rm = this.reducedMotion;
-    if (!rm) this.t += dt;
-    const t = this.t;
-    let moving = !rm;
-    if (this.held) {
-      this.fx.step(this.targetX, dt);
-      this.fz.step(this.fz.x, dt);
-      this.ax = this.fx.x;
-      this.az = this.fz.x;
-      moving = true;
-    } else if (rm) {
-      this.fx.step(0, dt || 1 / 60);
-      this.fz.step(0, dt || 1 / 60);
-      this.ax = this.fx.x;
-      this.az = this.fz.x;
-      moving =
-        Math.abs(this.ax) + Math.abs(this.az) + Math.abs(this.fx.v) + Math.abs(this.fz.v) > SETTLE;
+  private pose() {
+    const o = this.chain.out;
+    this.at.set(o[BALL], o[BALL + 1], o[BALL + 2]);
+    this.axis
+      .set(o[RING] - o[BALL], o[RING + 1] - o[BALL + 1], o[RING + 2] - o[BALL + 2])
+      .normalize();
+    const s = this.at.z / -SUN[2];
+    this.u.uLit.value = sunlit(this.at.x + SUN[0] * s, this.at.y + SUN[1] * s);
+
+    // FRAME
+    // up plus a steady side axis, so the crystal never flips
+    const u = this.axis;
+    let sx = u.y;
+    let sy = -u.x;
+    const sl = Math.hypot(sx, sy);
+    if (sl < 1e-4) {
+      sx = 1;
+      sy = 0;
     } else {
-      this.swing(dt);
-      this.ax = this.th + idle(t, IDLE.x, 0);
-      this.az = this.sz.x(t) + idle(t, IDLE.z, 1);
+      sx /= sl;
+      sy /= sl;
     }
-    this.twist = this.tw.x(t) + (rm ? 0 : idleTwist(t));
-
-    const r = this.rot;
-    orient(r, this.ax, this.az, this.twist);
-
-    const L = this.len;
-    const py = this.pivotY;
-    this.at[0] = -r[3] * L;
-    this.at[1] = py - r[4] * L;
-    this.at[2] = SCENE.crystalZ - r[5] * L;
-
-    // EYE
-    // camera in the crystal's frame
-    const ex = -this.at[0];
-    const ey = -this.at[1];
-    const ez = this.dist - this.at[2];
-    this.eye[0] = r[0] * ex + r[1] * ey + r[2] * ez;
-    this.eye[1] = r[3] * ex + r[4] * ey + r[5] * ez;
-    this.eye[2] = r[6] * ex + r[7] * ey + r[8] * ez;
-
-    this.see(dt);
-    this.beams.trace(this.ax, this.az, this.twist, this.at, dt);
-    const bd = this.beams.data;
-    for (let i = 0; i < this.beams.count; i++) bd[i * STRIDE + 5] *= this.seen;
-    this.thread(py);
-    this.sparkle();
-    return moving;
-  }
-
-  // GLINTS
-  // faces mirroring the sun at the viewer get a star, sorted brightest first
-  private sparkle() {
-    const r = this.rot;
-    const at = this.at;
-    const pl = this.c.planes;
-    const ce = this.c.centroid;
-    const g = this.glints;
-    this.glintN = 0;
-    for (let i = 0; i < this.c.faces; i++) {
-      const lx = pl[i * 4];
-      const ly = pl[i * 4 + 1];
-      const lz = pl[i * 4 + 2];
-      const nx = r[0] * lx + r[3] * ly + r[6] * lz;
-      const ny = r[1] * lx + r[4] * ly + r[7] * lz;
-      const nz = r[2] * lx + r[5] * ly + r[8] * lz;
-      const cx = ce[i * 3];
-      const cy = ce[i * 3 + 1];
-      const cz = ce[i * 3 + 2];
-      const wx = r[0] * cx + r[3] * cy + r[6] * cz + at[0];
-      const wy = r[1] * cx + r[4] * cy + r[7] * cz + at[1];
-      const wz = r[2] * cx + r[5] * cy + r[8] * cz + at[2];
-      let vx = wx;
-      let vy = wy;
-      let vz = wz - this.dist;
-      const vl = Math.hypot(vx, vy, vz);
-      vx /= vl;
-      vy /= vl;
-      vz /= vl;
-      const vn = vx * nx + vy * ny + vz * nz;
-      if (vn >= -0.05) continue;
-      const rx = vx - 2 * vn * nx;
-      const ry = vy - 2 * vn * ny;
-      const rz = vz - 2 * vn * nz;
-      const a = -(rx * SUN[0] + ry * SUN[1] + rz * SUN[2]);
-      if (a <= GLINT_COS) continue;
-      const t = (a - GLINT_COS) / (1 - GLINT_COS);
-      const s = Math.sqrt(t * t * (3 - 2 * t)) * Math.min(1, -vn * 3);
-      let k = Math.min(this.glintN, GLINTS - 1);
-      if (this.glintN === GLINTS && g[k * 4 + 3] >= s) continue;
-      while (k > 0 && g[(k - 1) * 4 + 3] < s) {
-        g[k * 4] = g[(k - 1) * 4];
-        g[k * 4 + 1] = g[(k - 1) * 4 + 1];
-        g[k * 4 + 2] = g[(k - 1) * 4 + 2];
-        g[k * 4 + 3] = g[(k - 1) * 4 + 3];
-        k--;
-      }
-      g[k * 4] = wx;
-      g[k * 4 + 1] = wy;
-      g[k * 4 + 2] = wz;
-      g[k * 4 + 3] = s;
-      if (this.glintN < GLINTS) this.glintN++;
+    const fx = sy * u.z;
+    const fy = -sx * u.z;
+    const fz = sx * u.y - sy * u.x;
+    const a = this.at;
+    _m.set(sx, u.x, fx, a.x, sy, u.y, fy, a.y, 0, u.z, fz, a.z, 0, 0, 0, 1);
+    _m.multiply(_t.makeRotationY(this.yaw));
+    this.rot.setFromMatrix4(_m);
+    this.body?.matrixWorld.copy(_m);
+    if (this.beams && this.beamMesh && this.beamData) {
+      this.beams.trace(this.rot.elements, a.x, a.y, a.z);
+      this.beamData.needsUpdate = true;
+      this.beamMesh.instanceCount = this.beams.count;
     }
+    this.setFob(this.fob);
+    this.setFob(this.fobCast);
+    this.string();
   }
 
-  // SEEN
-  // wall light gated on the stone being in view, below its pivot and in sun; eased
-  private see(dt: number) {
-    const r = this.rot;
-    const h = this.c.height * 0.45;
-    const cx = this.at[0] - r[3] * h;
-    const cy = this.at[1] - r[4] * h;
-    const cz = this.at[2] - r[5] * h;
-    const k = this.dist / (this.dist - cz);
-    const edge = Math.max(Math.abs((cx * k) / this.half[0]), Math.abs((cy * k) / this.half[1]));
-    const s = cz / -SUN[2];
-    this.shadowX = cx + SUN[0] * s;
-    this.shadowY = cy + SUN[1] * s;
-    const want =
-      smooth(1.08, 0.94, edge) *
-      smooth(-0.1, 0.35, Math.cos(this.ax)) *
-      smooth(0.15, 0.5, sunlit(this.shadowX, this.shadowY));
-    this.seen += (want - this.seen) * (dt > 0 ? 1 - Math.exp(-dt / SEEN_TAU_S) : 1);
+  private setFob(g: Group) {
+    g.matrixWorld.copy(_m);
+    for (let i = 0; i < g.children.length; i++) g.children[i].matrixWorld.copy(_m);
   }
 
-  // SPARKS
-  // glints round the shadow at fixed radii, turning with the stone, lit by their face
-  private sparks(d: Float32Array, at: number) {
-    const r = this.rot;
-    const pl = this.c.planes;
-    const tw = this.twist;
-    const sw = Math.sin(this.ax);
-    const t = this.t;
-    for (let i = 0; i < DOTS; i++) {
-      const s = i * 6;
-      const rho = SPARKS[s];
-      const drift = SPARKS[s + 2];
-      const blink = SPARKS[s + 3];
-      const ph = SPARKS[s + 4];
-      const size = SPARKS[s + 5];
-      const a = SPARKS[s + 1] + tw * drift * 0.35 + this.ax * drift * 0.5;
-      const x = this.shadowX + rho * Math.cos(a);
-      const y = this.shadowY + rho * 0.8 * Math.sin(a);
-      const f = ((i * 5) % this.c.faces) * 4;
-      const nx = r[0] * pl[f] + r[3] * pl[f + 1] + r[6] * pl[f + 2];
-      const ny = r[1] * pl[f] + r[4] * pl[f + 1] + r[7] * pl[f + 2];
-      const nz = r[2] * pl[f] + r[5] * pl[f + 1] + r[8] * pl[f + 2];
-      const face = smooth(0.15, 0.7, -(nx * SUN[0] + ny * SUN[1] + nz * SUN[2]));
-      const w = 0.5 + 0.5 * Math.sin(tw * blink + sw * blink * 7 + t * 0.21 * drift + ph);
-      const o = at + i * STRIDE;
-      d[o] = x - size * 0.4;
-      d[o + 1] = y;
-      d[o + 2] = x + size * 0.4;
-      d[o + 3] = y + size * 0.1;
-      d[o + 4] = size * 1.8;
-      d[o + 5] = 0.32 * w * w * (3 - 2 * w) * face * this.seen; // change glint strength here
-      d[o + 6] = -2;
+  // STRING
+  // links along a catmull-rom through the nodes, every other one rolled a quarter turn
+  private string() {
+    const o = this.chain.out;
+    const e = this.links.instanceMatrix.array as Float32Array;
+    const last = NODES - 2;
+    const w = this.linkW;
+    let rx = 0;
+    let ry = 0;
+    let rz = 1;
+    for (let i = 0; i < this.linkN; i++) {
+      const s = (last * (i + 0.5)) / this.linkN;
+      const k = Math.min(last - 1, s | 0);
+      const t = s - k;
+      const a = Math.max(0, k - 1) * 3;
+      const b = k * 3;
+      const c = b + 3;
+      const d = Math.min(last, k + 2) * 3;
+      const px = spline(o[a], o[b], o[c], o[d], t);
+      const py = spline(o[a + 1], o[b + 1], o[c + 1], o[d + 1], t);
+      const pz = spline(o[a + 2], o[b + 2], o[c + 2], o[d + 2], t);
+      let tx = slope(o[a], o[b], o[c], o[d], t);
+      let ty = slope(o[a + 1], o[b + 1], o[c + 1], o[d + 1], t);
+      let tz = slope(o[a + 2], o[b + 2], o[c + 2], o[d + 2], t);
+      const tl = Math.hypot(tx, ty, tz) || 1;
+      tx /= tl;
+      ty /= tl;
+      tz /= tl;
+      // ROLL
+      // parallel transport of one axis down the chain
+      const dot = rx * tx + ry * ty + rz * tz;
+      rx -= tx * dot;
+      ry -= ty * dot;
+      rz -= tz * dot;
+      const rl = Math.hypot(rx, ry, rz) || 1;
+      rx /= rl;
+      ry /= rl;
+      rz /= rl;
+      const qx = ry * tz - rz * ty;
+      const qy = rz * tx - rx * tz;
+      const qz = rx * ty - ry * tx;
+      const flip = i & 1;
+      const roll = flip ? HALF_ROLL[1] : HALF_ROLL[0];
+      const cs = Math.cos(roll) * w;
+      const sn = Math.sin(roll) * w;
+      const j = i * 16;
+      e[j] = qx * cs + rx * sn;
+      e[j + 1] = qy * cs + ry * sn;
+      e[j + 2] = qz * cs + rz * sn;
+      e[j + 4] = tx * w;
+      e[j + 5] = ty * w;
+      e[j + 6] = tz * w;
+      e[j + 8] = rx * cs - qx * sn;
+      e[j + 9] = ry * cs - qy * sn;
+      e[j + 10] = rz * cs - qz * sn;
+      e[j + 12] = px;
+      e[j + 13] = py;
+      e[j + 14] = pz;
     }
-  }
-
-  // CHAIN
-  // pivot to bail, bail stem, ring, each with a sun-cast shadow; shadow quads first
-  private thread(py: number) {
-    const r = this.rot;
-    const at = this.at;
-    const dpr = this.rect.dpr;
-    let s = 0;
-    let q = SHADOW_QUADS;
-    const ringC = RING_R * 1.45;
-    const topY = ringC + RING_R;
-    const tx = at[0] + r[3] * topY;
-    const ty = at[1] + r[4] * topY;
-    const tz = at[2] + r[5] * topY;
-    const len = Math.hypot(tx, ty - py, tz - SCENE.crystalZ);
-    const pz = SCENE.crystalZ;
-
-    s = this.cast(s, 0, py, pz, tx, ty, tz, 1.0 * dpr, len);
-    q = this.quad(q, 0, py, pz, tx, ty, tz, 0.95 * dpr, 0, len, 2);
-    this.paint(q - 1, INK.chain);
-
-    // BAIL
-    const b0 = -0.002;
-    const b1 = ringC - RING_R * 0.9;
-    const ax = at[0] + r[3] * b0;
-    const ay = at[1] + r[4] * b0;
-    const az = at[2] + r[5] * b0;
-    const bx = at[0] + r[3] * b1;
-    const by = at[1] + r[4] * b1;
-    const bz = at[2] + r[5] * b1;
-    s = this.cast(s, ax, ay, az, bx, by, bz, 1.6 * dpr, 0);
-    q = this.quad(q, ax, ay, az, bx, by, bz, 1.8 * dpr, 0, 0, 0);
-    this.paint(q - 1, INK.metal);
-
-    for (let i = 0; i < RING_SEGS; i++) {
-      const a0 = (i / RING_SEGS) * Math.PI * 2;
-      const a1 = ((i + 1) / RING_SEGS) * Math.PI * 2;
-      const x0 = Math.sin(a0) * RING_R;
-      const y0 = ringC + Math.cos(a0) * RING_R;
-      const x1 = Math.sin(a1) * RING_R;
-      const y1 = ringC + Math.cos(a1) * RING_R;
-      const ux = at[0] + r[0] * x0 + r[3] * y0;
-      const uy = at[1] + r[1] * x0 + r[4] * y0;
-      const uz = at[2] + r[2] * x0 + r[5] * y0;
-      const vx = at[0] + r[0] * x1 + r[3] * y1;
-      const vy = at[1] + r[1] * x1 + r[4] * y1;
-      const vz = at[2] + r[2] * x1 + r[5] * y1;
-      s = this.cast(s, ux, uy, uz, vx, vy, vz, 0.75 * dpr, 0);
-      q = this.quad(q, ux, uy, uz, vx, vy, vz, 0.85 * dpr, 0, 0, 0);
-      const lit = 0.75 + 0.45 * Math.max(0, Math.cos(a0 - 0.8));
-      INK.ring[0] = INK.metal[0] * lit;
-      INK.ring[1] = INK.metal[1] * lit;
-      INK.ring[2] = INK.metal[2] * lit;
-      this.paint(q - 1, INK.ring);
-    }
-  }
-
-  // CAST
-  // segment shadow on the wall along the sun; the chain keeps its links
-  private cast(
-    q: number,
-    ax: number,
-    ay: number,
-    az: number,
-    bx: number,
-    by: number,
-    bz: number,
-    halfPx: number,
-    along: number,
-  ) {
-    const ka = az / -SUN[2];
-    const kb = bz / -SUN[2];
-    const sx = ax + SUN[0] * ka;
-    const sy = ay + SUN[1] * ka;
-    const ex = bx + SUN[0] * kb;
-    const ey = by + SUN[1] * kb;
-    const next = this.quad(q, sx, sy, 0, ex, ey, 0, halfPx, 0, along, along ? 1 : 3);
-    this.paint(q, INK.shadow);
-    return next;
-  }
-
-  // QUAD
-  // segment as two triangles, widened square to the view
-  private quad(
-    q: number,
-    ax: number,
-    ay: number,
-    az: number,
-    bx: number,
-    by: number,
-    bz: number,
-    halfPx: number,
-    alongA: number,
-    alongB: number,
-    kind: number,
-  ) {
-    const sx = bx - ax;
-    const sy = by - ay;
-    // SCREEN NORMAL
-    // assumes a view along +z, close enough for few-pixel lines
-    let nx = -sy;
-    let ny = sx;
-    const nl = Math.hypot(nx, ny) || 1;
-    nx /= nl;
-    ny /= nl;
-    const scale = (2 * this.tanHalf) / this.canvas.height;
-    const wa = (halfPx + 1) * scale * (this.dist - az);
-    const wb = (halfPx + 1) * scale * (this.dist - bz);
-    const k = this.ink;
-    k[0] = halfPx;
-    k[1] = kind;
-    const o = q * 6;
-    this.corner(o, ax - nx * wa, ay - ny * wa, az, -1, alongA);
-    this.corner(o + 1, bx - nx * wb, by - ny * wb, bz, -1, alongB);
-    this.corner(o + 2, ax + nx * wa, ay + ny * wa, az, 1, alongA);
-    this.corner(o + 3, ax + nx * wa, ay + ny * wa, az, 1, alongA);
-    this.corner(o + 4, bx - nx * wb, by - ny * wb, bz, -1, alongB);
-    this.corner(o + 5, bx + nx * wb, by + ny * wb, bz, 1, alongB);
-    return q + 1;
-  }
-
-  private corner(v: number, x: number, y: number, z: number, side: number, along: number) {
-    const l = this.lines;
-    const o = v * LINE_FLOATS;
-    l[o] = x;
-    l[o + 1] = y;
-    l[o + 2] = z;
-    l[o + 3] = side;
-    l[o + 4] = this.ink[0];
-    l[o + 5] = this.ink[1];
-    l[o + 10] = along;
-  }
-
-  private paint(q: number, c: Float32Array) {
-    const l = this.lines;
-    const a = c[3];
-    for (let v = q * 6; v < q * 6 + 6; v++) {
-      const o = v * LINE_FLOATS;
-      l[o + 6] = c[0] * a;
-      l[o + 7] = c[1] * a;
-      l[o + 8] = c[2] * a;
-      l[o + 9] = a;
-    }
+    this.links.instanceMatrix.needsUpdate = true;
   }
 
   // DRAW
   private draw() {
-    const gl = this.gl;
-    const u = this.u;
-    // MASK
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.maskFb);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.blendEquation(gl.MAX);
-    gl.useProgram(this.shadowP);
-    gl.uniformMatrix4fv(u.sVP, false, this.vp);
-    gl.uniformMatrix3fv(u.sRot, false, this.rot);
-    gl.uniform3fv(u.sPos, this.at);
-    gl.bindVertexArray(this.crystalVao);
-    gl.drawArrays(gl.TRIANGLES, 0, this.c.tris * 3);
-    gl.useProgram(this.lineP);
-    gl.uniformMatrix4fv(u.lVP, false, this.vp);
-    gl.bindVertexArray(this.lineVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.lines);
-    gl.disable(gl.CULL_FACE);
-    gl.drawArrays(gl.TRIANGLES, 0, SHADOW_QUADS * 6);
-    gl.blendEquation(gl.FUNC_ADD);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const r = this.renderer;
+    const c = this.camera;
+    r.setRenderTarget(this.patch);
+    r.clear(true, false, false);
+    r.render(this.causticScene, c);
 
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.wallTex);
-    gl.disable(gl.BLEND);
-    gl.useProgram(this.blitP);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.enable(gl.BLEND);
+    r.setRenderTarget(this.mask);
+    r.clear(true, false, false);
+    r.render(this.castScene, c);
 
-    // SHADOW
-    // scissored to the box the shadow can reach
-    gl.useProgram(this.shadeP);
-    const tap = PENUMBRA_PX * this.rect.dpr;
-    gl.uniform2f(u.hStep, tap / this.canvas.width, tap / this.canvas.height);
-    this.box();
-    gl.enable(gl.SCISSOR_TEST);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.disable(gl.SCISSOR_TEST);
-
-    // CAUSTIC
-    // refracted sun per face, instanced once per colour
-    gl.useProgram(this.causticP);
-    gl.uniformMatrix4fv(u.kVP, false, this.vp);
-    gl.uniformMatrix3fv(u.kRot, false, this.rot);
-    gl.uniform3fv(u.kPos, this.at);
-    const px = (2 * this.half[1]) / this.canvas.height;
-    gl.uniform1f(u.kPx, px * px);
-    gl.bindVertexArray(this.crystalVao);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, this.c.tris * 3, 3);
-
-    // FLECKS AND GLINTS
-    const n = this.beams.count;
-    const d = this.beams.data;
-    this.sparks(d, n * STRIDE);
-    gl.useProgram(this.spotP);
-    gl.uniformMatrix4fv(u.pVP, false, this.vp);
-    gl.bindVertexArray(this.spotVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.spotBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, d, 0, (n + DOTS) * STRIDE);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n + DOTS);
-
-    gl.useProgram(this.lineP);
-    gl.bindVertexArray(this.lineVao);
-    gl.drawArrays(gl.TRIANGLES, SHADOW_QUADS * 6, (LINE_QUADS - SHADOW_QUADS) * 6);
-    gl.enable(gl.CULL_FACE);
-
-    gl.useProgram(this.crystalP);
-    gl.uniformMatrix4fv(u.cVP, false, this.vp);
-    gl.uniformMatrix3fv(u.cRot, false, this.rot);
-    gl.uniform3fv(u.cPos, this.at);
-    gl.uniform3fv(u.cEye, this.eye);
-    gl.uniform2fv(u.cHalf, this.half);
-    gl.bindVertexArray(this.crystalVao);
-    gl.drawArrays(gl.TRIANGLES, 0, this.c.tris * 3);
-
-    if (this.glintN) {
-      gl.useProgram(this.glintP);
-      gl.uniformMatrix4fv(u.gVP, false, this.vp);
-      gl.uniform2f(
-        u.gSize,
-        (GLINT_PX * 2 * this.rect.dpr) / this.canvas.width,
-        (GLINT_PX * 2 * this.rect.dpr) / this.canvas.height,
-      );
-      gl.bindVertexArray(this.glintVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.glintBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.glints, 0, this.glintN * 4);
-      gl.disable(gl.CULL_FACE);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.glintN);
-      gl.enable(gl.CULL_FACE);
-    }
-    gl.bindVertexArray(null);
+    r.setRenderTarget(null);
+    r.clear(true, true, false);
+    r.render(this.scene, c);
   }
 
   // RESIZE
   private resize() {
-    const dpr = this.rect.dpr;
-    const w = Math.round(this.rect.width * dpr);
-    const h = Math.round(this.rect.height * dpr);
-    if (this.canvas.width !== w || this.canvas.height !== h) {
-      this.canvas.width = w;
-      this.canvas.height = h;
-    }
-    this.gl.viewport(0, 0, w, h);
+    const { width, height, dpr } = this.rect;
+    const r = this.renderer;
+    const w = Math.max(1, Math.round(width * dpr));
+    const h = Math.max(1, Math.round(height * dpr));
+    const canvas = r.domElement;
+    if (canvas.width !== w || canvas.height !== h) r.setSize(w, h, false);
 
     // FIT
     // keep fitH by fitW of wall in view
-    const aspect = this.rect.width / this.rect.height;
+    const aspect = width / height;
     const hh = Math.max(SCENE.fitH / 2, SCENE.fitW / 2 / aspect);
-    this.half[0] = hh * aspect;
-    this.half[1] = hh;
-    this.dist = hh / this.tanHalf;
-    const near = 0.1;
-    const far = this.dist + 1;
-    const f = 1 / this.tanHalf;
-    const m = this.vp;
-    m.fill(0);
-    m[0] = f / aspect;
-    m[5] = f;
-    m[10] = (far + near) / (near - far);
-    m[11] = -1;
-    m[14] = (2 * far * near) / (near - far) - m[10] * this.dist;
-    m[15] = this.dist;
+    const dist = hh / Math.tan((SCENE.fovDeg * Math.PI) / 360);
+    this.half.set(hh * aspect, hh);
+    this.eye.set(0, 0, dist);
+    const c = this.camera;
+    c.aspect = aspect;
+    c.far = dist + 1;
+    c.position.copy(this.eye);
+    c.updateProjectionMatrix();
+    c.updateMatrixWorld();
+    this.wall.matrixWorld.makeScale(this.half.x, this.half.y, 1);
+
     // PIVOT
-    // pivot and its shadow above the view, so the chain runs straight off the top
-    const rest = aspect < 0.8 ? TALL_REST_Y : SCENE.restY;
-    this.pivotY = hh + (SCENE.crystalZ * -SUN[1]) / -SUN[2] + PIVOT_CLEAR_M;
-    this.len = this.pivotY - rest;
-    this.beams.restY = rest;
-    this.bake(w, h);
+    // pivot and its shadow above the view
+    const rest = aspect < 0.8 ? SCENE.tallRestY : SCENE.restY;
+    const py = hh + (SCENE.ballZ * SUN[1]) / SUN[2] + PIVOT_CLEAR_M;
+    if (py !== this.pivotY || rest !== this.restY || !this.chain.length) {
+      const first = !this.chain.length;
+      this.pivotY = py;
+      this.restY = rest;
+      this.chain.rig(py, py - rest);
+      if (first && !this.reduced) this.chain.tilt(START_RAD);
+      if (this.reduced && !this.held) this.settle();
+    }
+
+    // LINKS
+    const pxm = ((height / (2 * hh)) * dist) / (dist - SCENE.ballZ);
+    const run = py - rest - SCENE.arm;
+    this.linkW = Math.max(MIN_LINK_M, LINK_PX / pxm);
+    this.linkN = Math.min(MAX_LINKS, Math.round(run / (this.linkW * PITCH)));
+    this.chain.thick = this.linkW * 0.5 + 0.0015;
+    const k = (dist - SCENE.ballZ) / dist;
+    this.chain.view[0] = this.half.x * k - SCENE.radius * 0.6;
+    this.chain.view[1] = hh * k - SCENE.arm * 0.6;
+    this.links.count = this.linkN;
+    this.castLinks.count = this.linkN;
+
+    // BAKE
+    const md = Math.min(dpr, MASK_DPR);
+    this.mask.setSize(Math.round(width * md), Math.round(height * md));
+    this.patch.setSize(this.mask.width, this.mask.height);
+    this.maskPx.set(MASK_BLUR_PX / width, MASK_BLUR_PX / height);
+    this.bake.setSize(w, h);
+    this.bakeHalf.copy(this.half);
+    r.setRenderTarget(this.bake);
+    r.render(this.bakeScene, c);
+    if (!this.shown) {
+      this.bakeHalf.set(WIDE_M, WIDE_M);
+      r.setRenderTarget(this.wide);
+      r.render(this.bakeScene, c);
+    }
+    r.setRenderTarget(null);
     this.sized = true;
   }
 
-  // SHADOW BOX
-  // chain and stone shadow bounds in canvas px, for the scissor
-  private box() {
-    const r = this.rot;
-    const at = this.at;
-    const k = SCENE.crystalZ / -SUN[2];
-    const ka = at[2] / -SUN[2];
-    const h = this.c.height;
-    const tz = at[2] - r[5] * h;
-    const kt = tz / -SUN[2];
-    const x0 = SUN[0] * k;
-    const y0 = this.pivotY + SUN[1] * k;
-    const x1 = at[0] + SUN[0] * ka;
-    const y1 = at[1] + SUN[1] * ka;
-    const x2 = at[0] - r[3] * h + SUN[0] * kt;
-    const y2 = at[1] - r[4] * h + SUN[1] * kt;
-    const pad = this.c.radius * 1.6 + 0.03;
-    const w = this.canvas.width;
-    const hh = this.canvas.height;
-    const sx = w / (2 * this.half[0]);
-    const sy = hh / (2 * this.half[1]);
-    const l = Math.max(0, Math.floor((Math.min(x0, x1, x2) - pad + this.half[0]) * sx));
-    const rt = Math.min(w, Math.ceil((Math.max(x0, x1, x2) + pad + this.half[0]) * sx));
-    const b = Math.max(0, Math.floor((Math.min(y0, y1, y2) - pad + this.half[1]) * sy));
-    const t = Math.min(hh, Math.ceil((Math.max(y0, y1, y2) + pad + this.half[1]) * sy));
-    this.gl.scissor(l, b, Math.max(0, rt - l), Math.max(0, t - b));
-  }
-
-  // BAKE
-  // wall into its texture once per size
-  private bake(w: number, h: number) {
-    const gl = this.gl;
-    gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.maskFb);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.maskTex, 0);
-    gl.bindTexture(gl.TEXTURE_2D, this.wallTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.wallFb);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.wallTex, 0);
-    gl.disable(gl.BLEND);
-    gl.useProgram(this.wallP);
-    gl.uniform2fv(this.u.wHalf, this.half);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.enable(gl.BLEND);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.generateMipmap(gl.TEXTURE_2D);
-  }
-
   dispose() {
+    this.dead = true;
     cancelAnimationFrame(this.raf);
     this.raf = 0;
     this.cleanups.forEach((fn) => fn());
     this.cleanups.length = 0;
-    const gl = this.gl;
-    this.progs.forEach((p) => gl.deleteProgram(p));
-    this.buffers.forEach((b) => gl.deleteBuffer(b));
-    gl.deleteVertexArray(this.crystalVao);
-    gl.deleteVertexArray(this.spotVao);
-    gl.deleteVertexArray(this.glintVao);
-    gl.deleteVertexArray(this.lineVao);
-    gl.deleteTexture(this.wallTex);
-    gl.deleteFramebuffer(this.wallFb);
-    gl.deleteTexture(this.maskTex);
-    gl.deleteFramebuffer(this.maskFb);
-    this.progs.length = 0;
-    this.buffers.length = 0;
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    this.links.dispose();
+    this.castLinks.dispose();
+    this.trash.forEach((x) => x.dispose());
+    this.trash.length = 0;
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
   }
 }
 
-// SPARKS
-// per spark: distance, angle, drift rate, twinkle rate, phase, size
-const SPARKS = new Float32Array([
-  0.35, -0.6, 1.3, 2.1, 0.4, 0.016, 0.55, -1.0, 0.8, 3.3, 2.2, 0.013, 0.42, -1.6, 1.7, 1.6, 4.1,
-  0.011, 0.7, -0.3, 1.1, 2.7, 1.3, 0.015, 0.62, -1.3, 0.6, 3.9, 5.2, 0.012, 0.3, 2.2, 1.5, 2.4, 3.0,
-  0.01, 0.8, -0.8, 0.9, 1.9, 0.7, 0.009,
-]);
+const HALF_ROLL = [Math.PI * 0.14, Math.PI * 0.64];
 
-// INK
-// straight rgba, premultiplied as it is painted
-const INK = {
-  shadow: new Float32Array([0.14, 0.14, 0.15, 0.34]),
-  chain: new Float32Array([0.74, 0.75, 0.77, 1]),
-  metal: new Float32Array([0.7, 0.71, 0.73, 1]),
-  ring: new Float32Array([0, 0, 0, 1]),
-};
-
-function smooth(a: number, b: number, x: number) {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-}
-
-function wrap(a: number) {
-  return a - Math.PI * 2 * Math.round(a / (Math.PI * 2));
-}
-
-function clamp(x: number, max: number) {
-  return Math.min(max, Math.max(-max, x));
-}
-
-// IDLE CURVES
-// two slow sines each, so the sway does not read as periodic
-function idle(t: number, amp: number, phase: number) {
-  return (
-    amp * Math.sin(W_SWING * t + phase * 1.7) * (0.65 + 0.35 * Math.sin(0.23 * t + phase * 2.1))
+// CAP
+// collar on the neck, up to the ring
+function cap() {
+  const R = SCENE.radius;
+  const at = (a: number, r: number) => new Vector2(Math.sin(a) * r, Math.cos(a) * r);
+  const A = SCENE.capAngle;
+  const top = R + 0.012;
+  return new LatheGeometry(
+    [
+      at(A, R + 0.0005),
+      at(A, R + 0.004),
+      at(A * 0.92, R + 0.006),
+      at(A * 0.55, R + 0.008),
+      new Vector2(0.026, top),
+      new Vector2(0.017, top + 0.006),
+      new Vector2(0.013, top + 0.014),
+      new Vector2(0.008, SCENE.ringAt - SCENE.ringR + 0.003),
+      new Vector2(0, SCENE.ringAt - SCENE.ringR + 0.005),
+    ],
+    40,
   );
 }
 
-function idleV(t: number, amp: number, phase: number) {
-  const a = W_SWING * t + phase * 1.7;
-  const b = 0.23 * t + phase * 2.1;
+function pin<T extends Mesh>(m: T) {
+  m.frustumCulled = false;
+  m.matrixAutoUpdate = false;
+  m.matrixWorldAutoUpdate = false;
+  return m;
+}
+
+function spline(a: number, b: number, c: number, d: number, t: number) {
   return (
-    amp *
-    (W_SWING * Math.cos(a) * (0.65 + 0.35 * Math.sin(b)) + Math.sin(a) * 0.35 * 0.23 * Math.cos(b))
+    0.5 * (2 * b + (c - a + (2 * a - 5 * b + 4 * c - d + (3 * b - 3 * c + d - a) * t) * t) * t)
   );
 }
 
-function idleTwist(t: number) {
-  return (
-    IDLE.twist * Math.sin((Math.PI * 2 * t) / 23) +
-    IDLE.twist * 0.4 * Math.sin((Math.PI * 2 * t) / 8.3 + 1.1)
-  );
+function slope(a: number, b: number, c: number, d: number, t: number) {
+  return 0.5 * (c - a + (2 * (2 * a - 5 * b + 4 * c - d) + 3 * (3 * b - 3 * c + d - a) * t) * t);
 }

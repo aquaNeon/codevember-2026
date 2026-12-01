@@ -1,22 +1,39 @@
 // SKY
 // renderer and loop, no dom: runs in a worker or on the page; sleeps between passes
 
-import { Director, SHOT, SHOT_NAMES } from "./director";
 import {
-  Fall,
-  HIST_N,
-  MASS0_KG,
-  MAX_BODIES,
-  MAX_SPARKS,
-  OUT,
-  ROWS,
-  SPARK_STRIDE,
-  pieceR,
-  visR,
-} from "./fall";
-import { busy, finish, free, pass, raf, software, target, unraf, type Opts, type Pass } from "./gl";
+  BufferAttribute,
+  BufferGeometry,
+  Camera,
+  DataTexture,
+  DoubleSide,
+  DynamicDrawUsage,
+  FloatType,
+  GLSL3,
+  HalfFloatType,
+  InstancedBufferGeometry,
+  InstancedInterleavedBuffer,
+  InterleavedBufferAttribute,
+  LinearMipmapLinearFilter,
+  Mesh,
+  NoBlending,
+  PerspectiveCamera,
+  RawShaderMaterial,
+  RepeatWrapping,
+  Scene,
+  Vector2,
+  Vector4,
+  WebGLRenderTarget,
+  WebGLRenderer,
+  type IUniform,
+  type ShaderMaterialParameters,
+} from "three";
+import { Director, SHOT, SHOT_NAMES } from "./director";
+import { Fall, HIST_N, MASS0_KG, MAX_BODIES, OUT, ROWS, SPARK_STRIDE, pieceR, visR } from "./fall";
+import { raf, software, unraf, type Opts } from "./gl";
 import {
   BAKE_FS,
+  FULL_VS,
   SKY_FS,
   SPARK_FS,
   SPARK_VS,
@@ -25,6 +42,19 @@ import {
   TRAIL_FS,
   TRAIL_VS,
 } from "./shaders";
+
+// LAYERS
+// one scene, one camera: the fire into its own target, then the page that prints it
+const FIRE = 0;
+const PAGE = 1;
+const NEAR_KM = 0.0002;
+const FAR_KM = 1e5;
+const META_STRIDE = 8;
+const SPRITE_STRIDE = 10;
+const BLACK = 0x000000;
+
+type U = Record<string, IUniform>;
+type Attrs = Record<string, [size: number, offset: number]>;
 
 const MAX_DPR = 2;
 const MAX_DT_S = 1 / 20;
@@ -50,7 +80,6 @@ const IMPACT_FRAMES = 3;
 const RADIAL = [0, 0, 0.7, 0, 0, 0];
 const PARALLEL = [0, 0.4, 0, 1, 0, 0];
 const SPEED0_KMS = 19;
-const HUD_MS = 110;
 const SUN = norm([0.62, -0.06, -0.78]);
 const MOON = norm([0.16, 0.36, -0.92]);
 const SMOKE_S = 4.5;
@@ -68,45 +97,33 @@ const STRAND = [
   [0.2, 0.3, 5, 0.03],
 ] as const;
 
-export type Hud = {
-  alt: number;
-  speed: number;
-  mass: number;
-  left: number;
-  entry: number;
-  phase: string;
-  shot: string;
-  waiting: boolean;
-};
-
 export class Sky {
   onShown: () => void = () => {};
-  onHud: (h: Hud) => void = () => {};
+  onShot: (s: string) => void = () => {};
+  onFail: () => void = () => {};
 
-  private gl: WebGL2RenderingContext;
-  private parallel: boolean;
-  private passes: Pass[];
-  private bakeP: Pass;
-  private skyP: Pass;
-  private trailP: Pass;
-  private sparkP: Pass;
-  private spriteP: Pass;
+  private renderer: WebGLRenderer;
+  private scene = new Scene();
+  private post = new Scene();
+  private cam = new PerspectiveCamera(50, 1, NEAR_KM, FAR_KM);
+  private flat = new Camera();
+  private geos: BufferGeometry[] = [];
+  private mats: RawShaderMaterial[] = [];
+  private cloud: WebGLRenderTarget;
+  private layer: WebGLRenderTarget;
+  private hist: DataTexture;
   private linked = false;
   private baked = false;
-  private cloudT: ReturnType<typeof target> | undefined;
-  private layer: ReturnType<typeof target> | undefined;
-  private histTex: WebGLTexture;
-  private vaos: WebGLVertexArrayObject[] = [];
-  private bufs: WebGLBuffer[] = [];
-  private trailVao: WebGLVertexArrayObject;
-  private trailMeta: WebGLBuffer;
-  private meta = new Float32Array((STRANDS_MAIN + (MAX_BODIES - 1) * STRANDS_FRAG + 1) * 8);
+  private meta = new Float32Array(
+    (STRANDS_MAIN + (MAX_BODIES - 1) * STRANDS_FRAG + 1) * META_STRIDE,
+  );
+  private trailBuf: InstancedInterleavedBuffer;
+  private trailGeo: InstancedBufferGeometry;
   private trailN = 0;
-  private sparkVao: WebGLVertexArrayObject;
-  private sparkBuf: WebGLBuffer;
-  private spriteVao: WebGLVertexArrayObject;
-  private spriteBuf: WebGLBuffer;
-  private sprites = new Float32Array(SPRITES * 10);
+  private sparkBuf: InstancedInterleavedBuffer;
+  private sprites = new Float32Array(SPRITES * SPRITE_STRIDE);
+  private spriteBuf: InstancedInterleavedBuffer;
+  private spriteGeo: InstancedBufferGeometry;
   private spriteN = 0;
   // SPEED LINES, IMPACT
   private focus = new Float32Array(4);
@@ -115,10 +132,28 @@ export class Sky {
   private cutLines = 0;
   private lastShot = -1;
   private impact = 0;
-  private boxes = new Float32Array(8);
 
   private fall = new Fall();
   private dir: Director;
+
+  // UNIFORMS
+  // the fire passes share theirs; the rest is the printed page
+  private fireRes = { value: new Vector2(1, 1) };
+  private fireTime = { value: 0 };
+  private u = {
+    uRes: { value: new Vector2(1, 1) },
+    uMeteorDist: { value: 100 },
+    uHead: { value: new Vector4() },
+    uBurst: { value: new Vector4() },
+    uFlash: { value: 0 },
+    uShock: { value: new Vector2() },
+    uTime: { value: 0 },
+    uCell: { value: 1 },
+    uLine: { value: 1 },
+    uBoil: { value: 0 },
+    uImpact: { value: 0 },
+  };
+
   private raf = 0;
   private timer = 0;
   private last = 0;
@@ -141,23 +176,10 @@ export class Sky {
   private gamma: number = GAMMAS[0];
   private flash = 0;
   private flashGoal = 0;
-  private hudAt = 0;
-  private hud: Hud = {
-    alt: 0,
-    speed: 0,
-    mass: MASS0_KG,
-    left: 1,
-    entry: 0,
-    phase: "",
-    shot: "",
-    waiting: false,
-  };
+  private shot = "";
   private proj = { tan: 0.4, aspect: 1 };
 
-  constructor(
-    private canvas: HTMLCanvasElement | OffscreenCanvas,
-    opts: Opts,
-  ) {
+  constructor(canvas: HTMLCanvasElement | OffscreenCanvas, opts: Opts) {
     this.reduced = opts.reducedMotion;
     this.hold = opts.hold;
     const gl = canvas.getContext("webgl2", {
@@ -175,51 +197,90 @@ export class Sky {
       throw new Error("software gl");
     }
     if (!gl.getExtension("EXT_color_buffer_float")) throw new Error("no float targets");
-    this.gl = gl;
-    // PROGRAMS
-    // all five start compiling at once and are polled, never waited on
-    this.parallel = !!gl.getExtension("KHR_parallel_shader_compile");
-    this.bakeP = pass(gl, BAKE_FS);
-    this.skyP = pass(gl, SKY_FS);
-    this.trailP = pass(gl, TRAIL_FS, TRAIL_VS);
-    this.sparkP = pass(gl, SPARK_FS, SPARK_VS);
-    this.spriteP = pass(gl, SPRITE_FS, SPRITE_VS);
-    this.passes = [this.bakeP, this.skyP, this.trailP, this.sparkP, this.spriteP];
+    const r = new WebGLRenderer({ canvas, context: gl, depth: false, stencil: false });
+    r.debug.checkShaderErrors = import.meta.env.DEV;
+    r.autoClear = false;
+    r.sortObjects = false;
+    r.setPixelRatio(1);
+    r.setClearColor(BLACK, 0);
+    this.renderer = r;
     this.dir = new Director(this.reduced);
+    this.cam.matrixAutoUpdate = false;
+    this.scene.matrixWorldAutoUpdate = false;
+
+    // TARGETS
+    this.cloud = new WebGLRenderTarget(BAKE_PX, BAKE_PX, {
+      minFilter: LinearMipmapLinearFilter,
+      generateMipmaps: true,
+      wrapS: RepeatWrapping,
+      wrapT: RepeatWrapping,
+      depthBuffer: false,
+    });
+    this.layer = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
 
     // HISTORY
-    this.histTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.histTex);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, HIST_N, ROWS);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    this.hist = new DataTexture(this.fall.hist, HIST_N, ROWS, undefined, FloatType);
 
     // TRAILS
     // one instance per strand: its params, then its body row, ring head, count and kind
-    this.trailVao = this.vao();
-    this.trailMeta = this.instanced(this.meta.byteLength, 0, 4, 32, 0, gl.DYNAMIC_DRAW);
-    this.attr(1, 4, 32, 16);
+    this.trailBuf = this.buffer(this.meta, META_STRIDE);
+    this.trailGeo = this.strip(HIST_N, this.trailBuf, { aStrand: [4, 0], aMeta: [4, 4] });
+    const trail = this.mat(TRAIL_VS, TRAIL_FS, {
+      uRes: this.fireRes,
+      uTime: this.fireTime,
+      uHist: { value: this.hist },
+      uWind: { value: WIND },
+    });
 
     // SPARKS
-    this.sparkVao = this.vao();
-    this.sparkBuf = this.instanced(
-      MAX_SPARKS * SPARK_STRIDE * 4,
-      0,
-      3,
-      SPARK_STRIDE * 4,
-      0,
-      gl.DYNAMIC_DRAW,
-    );
-    this.attr(1, 3, SPARK_STRIDE * 4, 12);
-    this.attr(2, 4, SPARK_STRIDE * 4, 24);
+    this.sparkBuf = this.buffer(this.fall.sparks, SPARK_STRIDE);
+    const sparks = this.quad(this.sparkBuf, { aP: [3, 0], aV: [3, 3], aL: [4, 6] });
+    const spark = this.mat(SPARK_VS, SPARK_FS, {
+      uRes: this.fireRes,
+      uCamVel: { value: this.dir.vel },
+    });
 
     // SPRITES, FLARES
     // layout: position, dir or tint, radius, light, kind, seed
-    this.spriteVao = this.vao();
-    this.spriteBuf = this.instanced(this.sprites.byteLength, 0, 3, 40, 0, gl.DYNAMIC_DRAW);
-    this.attr(1, 3, 40, 12);
-    this.attr(2, 4, 40, 24);
-    gl.bindVertexArray(null);
+    this.spriteBuf = this.buffer(this.sprites, SPRITE_STRIDE);
+    this.spriteGeo = this.quad(this.spriteBuf, { aP: [3, 0], aD: [3, 3], aS: [4, 6] });
+    const sprite = this.mat(SPRITE_VS, SPRITE_FS, {
+      uRes: this.fireRes,
+      uBite: { value: this.fall.bite },
+      uCrack: { value: this.fall.crack },
+    });
+
+    // PAGE
+    const full = this.triangle();
+    const page = this.mat(
+      FULL_VS,
+      SKY_FS,
+      {
+        ...this.u,
+        uCloud: { value: this.cloud.texture },
+        uMeteor: { value: this.layer.texture },
+        uSun: { value: SUN },
+        uMoon: { value: MOON },
+        uFocus: { value: this.focus },
+        uFlow: { value: this.flow },
+      },
+      { blending: NoBlending },
+    );
+    this.scene.add(
+      this.mesh(this.trailGeo, trail, FIRE),
+      this.mesh(sparks, spark, FIRE),
+      this.mesh(this.spriteGeo, sprite, FIRE),
+      this.mesh(full, page, PAGE),
+    );
+
+    // CLOUDS
+    const bake = this.mat(
+      FULL_VS,
+      BAKE_FS,
+      { uRes: { value: new Vector2(BAKE_PX, BAKE_PX) }, uOct: { value: BAKE_OCT } },
+      { blending: NoBlending },
+    );
+    this.post.add(this.mesh(full, bake, FIRE));
 
     this.fall.onEvent = (e) => {
       if (e === "burst") {
@@ -230,39 +291,95 @@ export class Sky {
     };
     this.fall.aim(this.gamma);
     this.dir.plan(this.fall);
+
+    // COMPILE
+    // all programs at once in the background, first frame only once they are linked
+    Promise.all([r.compileAsync(this.scene, this.cam), r.compileAsync(this.post, this.flat)])
+      .then(() => {
+        if (this.dead) return;
+        for (const p of r.info.programs ?? [])
+          if (!gl.getProgramParameter(p.program as WebGLProgram, gl.LINK_STATUS))
+            throw new Error("link");
+        this.linked = true;
+        this.wake();
+      })
+      .catch(() => {
+        this.dispose();
+        this.onFail();
+      });
   }
 
-  // GL SETUP
-  private vao() {
-    const v = this.gl.createVertexArray();
-    this.gl.bindVertexArray(v);
-    this.vaos.push(v);
-    return v;
+  // BUILDERS
+  // premultiplied over, as the fire layer is stored
+  private mat(vs: string, fs: string, uniforms: U, over: ShaderMaterialParameters = {}) {
+    const m = new RawShaderMaterial({
+      glslVersion: GLSL3,
+      vertexShader: vs,
+      fragmentShader: fs,
+      uniforms,
+      side: DoubleSide,
+      transparent: true,
+      premultipliedAlpha: true,
+      depthTest: false,
+      depthWrite: false,
+      ...over,
+    });
+    this.mats.push(m);
+    return m;
   }
 
-  private instanced(
-    data: Float32Array | number,
-    slot: number,
-    size: number,
-    stride: number,
-    off: number,
-    usage: number,
-  ) {
-    const gl = this.gl;
-    const b = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, b);
-    if (typeof data === "number") gl.bufferData(gl.ARRAY_BUFFER, data, usage);
-    else gl.bufferData(gl.ARRAY_BUFFER, data, usage);
-    this.bufs.push(b);
-    this.attr(slot, size, stride, off);
+  private mesh(g: BufferGeometry, m: RawShaderMaterial, layer: number) {
+    const mesh = new Mesh(g, m);
+    mesh.frustumCulled = false;
+    mesh.layers.set(layer);
+    return mesh;
+  }
+
+  private triangle() {
+    const g = new BufferGeometry();
+    g.setAttribute("position", new BufferAttribute(new Float32Array([0, 0, 2, 0, 0, 2]), 2));
+    this.geos.push(g);
+    return g;
+  }
+
+  private buffer(data: Float32Array, stride: number) {
+    const b = new InstancedInterleavedBuffer(data, stride);
+    b.setUsage(DynamicDrawUsage);
     return b;
   }
 
-  private attr(slot: number, size: number, stride: number, off: number) {
-    const gl = this.gl;
-    gl.enableVertexAttribArray(slot);
-    gl.vertexAttribPointer(slot, size, gl.FLOAT, false, stride, off);
-    gl.vertexAttribDivisor(slot, 1);
+  // STRIP
+  // (step, side) pairs down the ribbon
+  private strip(steps: number, data: InstancedInterleavedBuffer, attrs: Attrs) {
+    const v = new Float32Array(steps * 4);
+    const idx: number[] = [];
+    for (let i = 0; i < steps; i++) {
+      v.set([i, -1, i, 1], i * 4);
+      const a = i * 2;
+      if (i + 1 < steps) idx.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
+    }
+    return this.instanced(v, idx, data, attrs);
+  }
+
+  private quad(data: InstancedInterleavedBuffer, attrs: Attrs) {
+    const v = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
+    return this.instanced(v, [0, 1, 2, 2, 1, 3], data, attrs);
+  }
+
+  private instanced(
+    v: Float32Array,
+    idx: number[],
+    data: InstancedInterleavedBuffer,
+    attrs: Attrs,
+  ) {
+    const g = new InstancedBufferGeometry();
+    g.setAttribute("position", new BufferAttribute(v, 2));
+    for (const [name, [size, off]] of Object.entries(attrs))
+      g.setAttribute(name, new InterleavedBufferAttribute(data, size, off));
+    g.setIndex(idx);
+    g.instanceCount = data.count;
+    this.geos.push(g);
+    return g;
   }
 
   // HOST
@@ -281,13 +398,6 @@ export class Sky {
       clearTimeout(this.timer);
       this.timer = 0;
     }
-    this.wake();
-  }
-
-  // TYPE BOXES
-  // css px from the bottom left of the canvas
-  type(b: number[]) {
-    this.boxes.set(b);
     this.wake();
   }
 
@@ -338,7 +448,7 @@ export class Sky {
 
   // LOOP
   private wake() {
-    if (this.dead || this.raf || !this.visible) return;
+    if (this.dead || this.raf || !this.visible || !this.linked) return;
     clearTimeout(this.timer);
     this.timer = 0;
     this.raf = raf(this.frame);
@@ -347,15 +457,9 @@ export class Sky {
   private frame = (now: number) => {
     this.raf = 0;
     if (!this.visible || this.dead) return;
-    const gl = this.gl;
     // HOLD
     // ?hold renders the opening frame only, for the still
     if (this.hold && this.drawn) return;
-    if (!this.linked) {
-      for (const p of this.passes) if (this.parallel && busy(gl, p)) return this.wake();
-      for (const p of this.passes) finish(gl, p);
-      this.linked = true;
-    }
     if (!this.sized) this.resize();
     if (!this.baked) this.bake();
     const rawMs = this.last ? now - this.last : 0;
@@ -392,7 +496,7 @@ export class Sky {
       this.drawn = true;
       this.onShown();
     }
-    this.report(now);
+    this.report();
 
     // SLEEP
     // nothing moving between passes: wait on a timer instead of rAF
@@ -424,161 +528,109 @@ export class Sky {
   }
 
   private resize() {
-    const gl = this.gl;
     const dpr = Math.min(this.dpr || 1, MAX_DPR) * this.scale;
     const w = Math.max(1, Math.round(this.cssW * dpr));
     const h = Math.max(1, Math.round(this.cssH * dpr));
-    this.canvas.width = w;
-    this.canvas.height = h;
+    this.renderer.setSize(w, h, false);
+    this.u.uRes.value.set(w, h);
     const k = Math.min(1, 1.25 / dpr);
-    const lw = Math.max(1, Math.round(w * k));
-    const lh = Math.max(1, Math.round(h * k));
-    if (!this.layer || this.layer.w !== lw || this.layer.h !== lh) {
-      free(gl, this.layer);
-      this.layer = target(gl, lw, lh, true);
-    }
+    this.layer.setSize(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
+    this.fireRes.value.set(this.layer.width, this.layer.height);
     this.sized = true;
   }
 
   private bake() {
-    const gl = this.gl;
-    this.cloudT = target(gl, BAKE_PX, BAKE_PX, false, true);
-    const p = this.bakeP;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.cloudT.fbo);
-    gl.viewport(0, 0, BAKE_PX, BAKE_PX);
-    gl.useProgram(p.prog);
-    gl.uniform2f(p.u.uRes, BAKE_PX, BAKE_PX);
-    gl.uniform1i(p.u.uOct, BAKE_OCT);
-    gl.bindVertexArray(this.trailVao);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.bindTexture(gl.TEXTURE_2D, this.cloudT.tex);
-    gl.generateMipmap(gl.TEXTURE_2D);
+    this.renderer.setRenderTarget(this.cloud);
+    this.renderer.render(this.post, this.flat);
     this.baked = true;
   }
 
-  // RENDER
-  private camera(p: Pass, w: number, h: number) {
-    const gl = this.gl;
-    const d = this.dir;
-    gl.uniform3fv(p.u.uEye, d.eye);
-    gl.uniform3fv(p.u.uRight, d.right);
-    gl.uniform3fv(p.u.uUp, d.up);
-    gl.uniform3fv(p.u.uFwd, d.fwd);
-    gl.uniform1f(p.u.uTan, d.tanHalf);
-    gl.uniform1f(p.u.uAspect, w / h);
-    gl.uniform2fv(p.u.uShift, d.shift);
-    gl.uniform2f(p.u.uRes, w, h);
+  // CAMERA
+  // the director's basis and vertical lens shift on a three camera
+  private pose() {
+    const { eye: e, right: r, up: u, fwd: f } = this.dir;
+    const c = this.cam;
+    c.matrix.set(
+      r[0],
+      u[0],
+      -f[0],
+      e[0],
+      r[1],
+      u[1],
+      -f[1],
+      e[1],
+      r[2],
+      u[2],
+      -f[2],
+      e[2],
+      0,
+      0,
+      0,
+      1,
+    );
+    c.matrixWorldNeedsUpdate = true;
+    c.fov = (Math.atan(this.dir.tanHalf) * 360) / Math.PI;
   }
 
+  private lens(aspect: number, layer: number) {
+    const s = this.dir.shift;
+    this.cam.layers.set(layer);
+    this.cam.setViewOffset(aspect, 1, (-s[0] / 2) * aspect, s[1] / 2, aspect, 1);
+  }
+
+  // RENDER
   private render(now: number) {
-    const gl = this.gl;
+    const r = this.renderer;
     const f = this.fall;
     const L = this.layer;
-    const C = this.cloudT;
-    if (!L || !C) return;
     this.build();
+    this.pose();
 
     // METEOR LAYER
-    gl.bindFramebuffer(gl.FRAMEBUFFER, L.fbo);
-    gl.viewport(0, 0, L.w, L.h);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.histTex);
+    this.fireTime.value = f.t;
+    this.trailBuf.needsUpdate = true;
+    this.trailGeo.instanceCount = this.trailN;
+    this.sparkBuf.needsUpdate = true;
+    this.spriteBuf.needsUpdate = true;
+    this.spriteGeo.instanceCount = this.spriteN;
     if (f.dirty) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, HIST_N, ROWS, gl.RGBA, gl.FLOAT, f.hist);
+      this.hist.needsUpdate = true;
       f.dirty = false;
     }
-    if (this.trailN) {
-      const p = this.trailP;
-      gl.useProgram(p.prog);
-      this.camera(p, L.w, L.h);
-      gl.uniform1i(p.u.uHist, 1);
-      gl.uniform1f(p.u.uTime, f.t);
-      gl.uniform3fv(p.u.uWind, WIND);
-      gl.bindVertexArray(this.trailVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.trailMeta);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.meta, 0, this.trailN * 8);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, HIST_N * 2, this.trailN);
-    }
-    {
-      const p = this.sparkP;
-      gl.useProgram(p.prog);
-      this.camera(p, L.w, L.h);
-      gl.uniform3fv(p.u.uCamVel, this.dir.vel);
-      gl.bindVertexArray(this.sparkVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.sparkBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, f.sparks);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, MAX_SPARKS);
-    }
-    if (this.spriteN) {
-      const p = this.spriteP;
-      gl.useProgram(p.prog);
-      this.camera(p, L.w, L.h);
-      gl.uniform4fv(p.u.uBite, f.bite);
-      gl.uniform4fv(p.u.uCrack, f.crack);
-      gl.bindVertexArray(this.spriteVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.sprites, 0, this.spriteN * 10);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.spriteN);
-    }
-    gl.disable(gl.BLEND);
+    this.lens(L.width / L.height, FIRE);
+    r.setRenderTarget(L);
+    r.clear(true, false, false);
+    r.render(this.scene, this.cam);
 
-    // COMPOSITE
-    const W = this.canvas.width;
-    const H = this.canvas.height;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, W, H);
-    const p = this.skyP;
-    gl.useProgram(p.prog);
-    this.camera(p, W, H);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, C.tex);
-    gl.uniform1i(p.u.uCloud, 0);
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, L.tex);
-    gl.uniform1i(p.u.uMeteor, 2);
+    // PAGE
+    const u = this.u;
+    const W = u.uRes.value.x;
+    const H = u.uRes.value.y;
     const e = this.dir.eye;
     const bx = f.alive[0] ? f.px[0] : f.burst[0];
     const by = f.alive[0] ? f.py[0] : f.burst[1];
     const bz = f.alive[0] ? f.pz[0] : f.burst[2];
-    gl.uniform1f(p.u.uMeteorDist, Math.hypot(bx - e[0], by - e[1], bz - e[2]) || 100);
-    gl.uniform3fv(p.u.uSun, SUN);
-    gl.uniform3fv(p.u.uMoon, MOON);
-    gl.uniform4f(p.u.uHead, f.px[0], f.py[0], f.pz[0], f.alive[0] ? lit(f.lum[0]) * 0.5 : 0);
+    u.uMeteorDist.value = Math.hypot(bx - e[0], by - e[1], bz - e[2]) || 100;
+    u.uHead.value.set(f.px[0], f.py[0], f.pz[0], f.alive[0] ? lit(f.lum[0]) * 0.5 : 0);
     const age = f.t - f.burst[4];
     const be = f.burst[3] * Math.exp(-Math.max(0, age) / (this.reduced ? 1.2 : 0.6));
-    gl.uniform4f(p.u.uBurst, f.burst[0], f.burst[1], f.burst[2], be);
-    gl.uniform1f(p.u.uFlash, this.flash);
+    u.uBurst.value.set(f.burst[0], f.burst[1], f.burst[2], be);
+    u.uFlash.value = this.flash;
     const sk = this.reduced || f.burst[3] === 0 ? 0 : 1 - smooth(1.6, 2.5, age);
-    gl.uniform2f(
-      p.u.uShock,
+    u.uShock.value.set(
       1 + age * 11 * f.burst[3],
       sk * f.burst[3] * 0.45 * Math.exp(-age / 0.8) * Math.min(1, age / 0.1),
     );
-    gl.uniform1f(p.u.uTime, (now / 1000) % 100);
-    gl.bindVertexArray(this.trailVao);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-    gl.uniform1f(p.u.uLine, W / this.cssW);
+    u.uTime.value = (now / 1000) % 100;
+    u.uLine.value = W / this.cssW;
     const narrow = this.cssW <= NARROW_PX;
-    gl.uniform1f(p.u.uCell, (CELL_CSS_PX[narrow ? 1 : 0] * W) / this.cssW);
-    // TYPE MASK
-    // tone thins round title, hud and edge bands (bottom when wide, both ends when narrow)
-    const h = this.cssH;
-    gl.uniform4fv(p.u.uBox, this.boxes);
-    if (narrow) gl.uniform4f(p.u.uBand, 40 / h, 220 / h, 1 - 300 / h, 1 - 190 / h);
-    else gl.uniform4f(p.u.uBand, 0.03, 0.34, 1 - 150 / h, 1 - 50 / h);
-    gl.uniform4fv(p.u.uFocus, this.focus);
-    gl.uniform2fv(p.u.uFlow, this.flow);
-    gl.uniform1f(p.u.uBoil, this.reduced ? 0 : Math.floor((now / 1000) * BOIL_HZ) % 97);
-    gl.uniform1f(p.u.uImpact, this.impact > 0 ? (this.impact === 1 ? 2 : 1) : 0);
+    u.uCell.value = (CELL_CSS_PX[narrow ? 1 : 0] * W) / this.cssW;
+    u.uBoil.value = this.reduced ? 0 : Math.floor((now / 1000) * BOIL_HZ) % 97;
+    u.uImpact.value = this.impact > 0 ? (this.impact === 1 ? 2 : 1) : 0;
     if (this.impact > 0) this.impact--;
-    gl.bindVertexArray(this.trailVao);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    this.lens(W / H, PAGE);
+    r.setRenderTarget(null);
+    r.render(this.scene, this.cam);
   }
 
   // INSTANCES
@@ -593,7 +645,7 @@ export class Sky {
       const strands = b === 0 ? STRANDS_MAIN : STRANDS_FRAG;
       for (let s = 0; s < strands; s++) {
         const st = STRAND[b === 0 ? s : s * 3];
-        const o = n++ * 8;
+        const o = n++ * META_STRIDE;
         m[o] = st[0];
         m[o + 1] = st[1];
         m[o + 2] = st[2];
@@ -612,7 +664,7 @@ export class Sky {
     let k = 0;
     for (let b = 0; b < MAX_BODIES; b++) {
       if (!f.alive[b]) continue;
-      const o = k++ * 10;
+      const o = k++ * SPRITE_STRIDE;
       const v = f.speed(b) || 1;
       sp[o] = f.px[b];
       sp[o + 1] = f.py[b];
@@ -634,7 +686,7 @@ export class Sky {
     const age = f.t - f.burst[4];
     const e = f.burst[3];
     if (e > 0 && age < SMOKE_S) {
-      const o = k++ * 10;
+      const o = k++ * SPRITE_STRIDE;
       const go = 3.2 * (1 - Math.exp(-age * 1.4));
       sp[o] = f.burst[0] + f.burst[5] * go + WIND[0] * 14 * age;
       sp[o + 1] = f.burst[1] + f.burst[6] * go - 0.06 * age;
@@ -649,7 +701,7 @@ export class Sky {
     }
     if (e > 0 && age < 3.5) {
       const calm = this.reduced ? 0.5 : 1;
-      const o = k++ * 10;
+      const o = k++ * SPRITE_STRIDE;
       sp[o] = f.burst[0];
       sp[o + 1] = f.burst[1];
       sp[o + 2] = f.burst[2];
@@ -667,7 +719,7 @@ export class Sky {
       sp[o + 8] = 1;
       sp[o + 9] = 0;
       if (!this.reduced && age < 2.2) {
-        const r = k++ * 10;
+        const r = k++ * SPRITE_STRIDE;
         sp[r] = f.burst[0];
         sp[r + 1] = f.burst[1];
         sp[r + 2] = f.burst[2];
@@ -748,49 +800,27 @@ export class Sky {
     return true;
   }
 
-  // HUD
-  private report(now: number) {
-    if (now - this.hudAt < HUD_MS) return;
-    this.hudAt = now;
-    const f = this.fall;
-    const h = this.hud;
-    const flying = f.active && f.out === OUT.flying;
-    h.alt = flying ? f.py[0] : 0;
-    h.speed = flying ? f.speed(0) : 0;
-    if (f.active) h.mass = f.alive[0] ? f.mass[0] : 0;
-    h.left = h.mass / MASS0_KG;
-    h.entry = (this.gamma * 180) / Math.PI;
-    h.phase = !f.active
-      ? this.waiting
-        ? "Waiting"
-        : "Incoming"
-      : flying
-        ? f.lum[0] > 0.6
-          ? "Ablating"
-          : "Entering"
-        : f.out === OUT.burst
-          ? "Airburst"
-          : f.out === OUT.skip
-            ? "Skipped out"
-            : "Burnt out";
-    h.shot = SHOT_NAMES[this.dir.shot];
-    h.waiting = this.waiting;
-    this.onHud(h);
+  // SHOT
+  private report() {
+    const s = SHOT_NAMES[this.dir.shot];
+    if (s === this.shot) return;
+    this.shot = s;
+    this.onShot(s);
   }
 
   dispose() {
+    if (this.dead) return;
     this.dead = true;
     unraf(this.raf);
     clearTimeout(this.timer);
     this.raf = 0;
-    const gl = this.gl;
-    free(gl, this.layer);
-    free(gl, this.cloudT);
-    gl.deleteTexture(this.histTex);
-    for (const p of this.passes) gl.deleteProgram(p.prog);
-    for (const v of this.vaos) gl.deleteVertexArray(v);
-    for (const b of this.bufs) gl.deleteBuffer(b);
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    for (const g of this.geos) g.dispose();
+    for (const m of this.mats) m.dispose();
+    this.cloud.dispose();
+    this.layer.dispose();
+    this.hist.dispose();
+    this.renderer.dispose();
+    if (!this.renderer.getContext().isContextLost()) this.renderer.forceContextLoss();
   }
 }
 

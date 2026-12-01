@@ -1,38 +1,37 @@
 import { HIST_N } from "./fall";
 
 // CAMERA
-// pinhole with a vertical lens shift, subject framed above the type
+// three's camera; eye-relative first, so km-scale positions keep float precision close up
 const CAMERA = `
-uniform vec3 uEye;
-uniform vec3 uRight;
-uniform vec3 uUp;
-uniform vec3 uFwd;
-uniform float uTan;
-uniform float uAspect;
-uniform vec2 uShift;
+uniform mat4 viewMatrix;
+uniform mat4 projectionMatrix;
+uniform vec3 cameraPosition;
 uniform vec2 uRes;
+#define RIGHT vec3(viewMatrix[0].x, viewMatrix[1].x, viewMatrix[2].x)
+#define UP vec3(viewMatrix[0].y, viewMatrix[1].y, viewMatrix[2].y)
+#define FWD vec3(-viewMatrix[0].z, -viewMatrix[1].z, -viewMatrix[2].z)
+#define TAN (1.0 / projectionMatrix[1].y)
+#define ASPECT (projectionMatrix[1].y / projectionMatrix[0].x)
+#define SHIFT (-projectionMatrix[2].xy)
 vec4 project(vec3 p) {
-  vec3 d = p - uEye;
-  float w = dot(d, uFwd);
-  float x = dot(d, uRight) / (uTan * uAspect);
-  float y = dot(d, uUp) / uTan;
-  return vec4(x + uShift.x * w, y + uShift.y * w, w - 0.0004, w);
+  return projectionMatrix * vec4(mat3(viewMatrix) * (p - cameraPosition), 1.0);
 }
 float kmPerPx(float w) {
-  return 2.0 * max(w, 1e-4) * uTan / uRes.y;
+  return 2.0 * max(w, 1e-4) * TAN / uRes.y;
 }
 `;
 
-const CORNER = `
-vec2 corner() {
-  return vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;
-}
-`;
+// FULLSCREEN
+// one triangle past the frame
+export const FULL_VS = `precision highp float;
+in vec2 position;
+void main() {
+  gl_Position = vec4(position * 2.0 - 1.0, 0.0, 1.0);
+}`;
 
 // CLOUD BAKE
 // one tiling sheet, drawn once: r cumulus, g cirrus streaks, b coverage
-export const BAKE_FS = `#version 300 es
-precision highp float;
+export const BAKE_FS = `precision highp float;
 uniform vec2 uRes;
 uniform int uOct;
 out vec4 o;
@@ -74,8 +73,7 @@ void main() {
 
 // SKY
 // per-pixel camera ray; each layer returns tone and screened ink, meteor layer at its depth
-export const SKY_FS = `#version 300 es
-precision highp float;
+export const SKY_FS = `precision highp float;
 ${CAMERA}
 uniform sampler2D uCloud;
 uniform sampler2D uMeteor;
@@ -93,8 +91,6 @@ uniform vec4 uFocus;
 uniform vec2 uFlow;
 uniform float uBoil;
 uniform float uImpact;
-uniform vec4 uBox[2];
-uniform vec4 uBand;
 out vec4 o;
 
 const float R = 6371.0;
@@ -119,41 +115,30 @@ float gLine;
 float gLineW;
 float gAcc;
 float gAccW;
-float gFade;
 float gLift;
 
 float dots(float v) {
-  v = v * (1.0 - gFade) - gLift;
+  v -= gLift;
   return v <= 0.012 ? 0.0 : v >= 0.988 ? 1.0 : smoothstep(-gDotW, gDotW, gDot - 1.0 + v);
 }
 float hatch(float v) {
-  v = v * (1.0 - gFade) - gLift;
+  v -= gLift;
   return v <= 0.012 ? 0.0 : smoothstep(-gLineW, gLineW, gLine - 1.0 + v);
 }
 float accDots(float v) {
-  v = clamp(v, 0.0, 1.0) * (1.0 - gFade * 0.5);
+  v = clamp(v, 0.0, 1.0);
   return v <= 0.02 ? 0.0 : v >= 0.98 ? 1.0 : smoothstep(-gAccW, gAccW, gAcc - 1.0 + v);
 }
 // STROKE
 // e px from the edge, w px half width
 float stroke(float e, float w) {
-  w *= 1.0 - gFade;
   return clamp(w + 0.5 - abs(e), 0.0, 1.0) * min(1.0, w * 2.0);
-}
-
-// TYPE CLEARANCE
-// rounded-box sdf with a wide soft margin round each type block
-float clear(vec4 b, vec2 p) {
-  if (b.z <= b.x) return 0.0;
-  vec2 d = max(b.xy - p, p - b.zw) + 90.0;
-  float dist = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - 90.0;
-  return smoothstep(200.0, 0.0, dist);
 }
 
 // SHELL
 // nearest eye-ray hit with the sphere shell at altitude k, or -1
 float shell(vec3 d, float k) {
-  vec3 e = uEye;
+  vec3 e = cameraPosition;
   float b = e.x * d.x + (e.y + R) * d.y + e.z * d.z;
   float c = e.x * e.x + e.z * e.z + (e.y - k) * (2.0 * R + e.y + k);
   float h = b * b - c;
@@ -192,8 +177,8 @@ float stars(vec3 d, float n, float px) {
   vec3 sp = normalize(cell + 0.5 + (vec3(h3(cell + 7.1), h3(cell + 3.3), h3(cell + 5.7)) - 0.5) * 0.7);
   float b = pow(h3(cell + 1.9), 3.0);
   vec3 q = d - sp;
-  float x = abs(dot(q, uRight)) / px;
-  float y = abs(dot(q, uUp)) / px;
+  float x = abs(dot(q, RIGHT)) / px;
+  float y = abs(dot(q, UP)) / px;
   float r = (0.7 + 1.6 * b) * uLine;
   float s = clamp(r + 0.5 - length(vec2(x, y)), 0.0, 1.0);
   if (b > 0.55) {
@@ -235,7 +220,7 @@ float ridge(float a, float k) {
 }
 
 vec2 cyl(vec3 d, float r) {
-  vec2 e = uEye.xz;
+  vec2 e = cameraPosition.xz;
   vec2 v = d.xz;
   float a = dot(v, v);
   float b = dot(e, v);
@@ -253,7 +238,7 @@ void hill(vec3 d, float r, float k, float px, float fogT, inout float tHit, inou
   for (int i = 0; i < 2; i++) {
     float t = i == 0 ? ts.x : ts.y;
     if (t <= 0.0 || t >= tHit) continue;
-    vec3 p = uEye + d * t;
+    vec3 p = cameraPosition + d * t;
     float a = atan(p.z, p.x);
     float drop = r * r / (2.0 * R);
     float top = ridge(a, k) - drop;
@@ -288,17 +273,17 @@ float glow(vec3 p, vec4 l, float reach) {
 // HAZE
 // distance fog toward the horizon tone
 float haze(float v, float t, float fogT, float near) {
-  float high = smoothstep(4.0, 30.0, uEye.y);
-  float f = 1.0 - exp(-t / mix(near + uEye.y * 3.0, 70.0 + uEye.y * 4.5, high));
+  float high = smoothstep(4.0, 30.0, cameraPosition.y);
+  float f = 1.0 - exp(-t / mix(near + cameraPosition.y * 3.0, 70.0 + cameraPosition.y * 4.5, high));
   return mix(v, fogT, f * (1.0 - 0.3 * high));
 }
 
 // CLOUD DECK
 // density threshold, contour thins with distance; x ink, y tone, z cover, w accent
 vec4 sea(vec3 d, float t, float fogT, float px) {
-  vec3 p = uEye + d * t;
+  vec3 p = cameraPosition + d * t;
   vec2 q = p.xz;
-  float above = step(SEA_KM, uEye.y);
+  float above = step(SEA_KM, cameraPosition.y);
   vec2 uv = q / mix(15.0, 46.0, above);
   vec2 uv2 = mat2(0.8, 0.6, -0.6, 0.8) * q / 110.0 + 0.37;
   float r1 = texture(uCloud, uv, above * 1.6).r;
@@ -319,10 +304,10 @@ vec4 sea(vec3 d, float t, float fogT, float px) {
   float a = max(body, clamp(lw + 1.0 + epx, 0.0, 1.0));
   if (a < 0.003) return vec4(0.0);
   vec2 sun = normalize(uSun.xz);
-  float sw = max(0.0, dot(normalize(q - uEye.xz), sun));
+  float sw = max(0.0, dot(normalize(q - cameraPosition.xz), sun));
   float dS = texture(uCloud, uv + sun * 0.025).r;
   float light;
-  if (uEye.y > SEA_KM) {
+  if (cameraPosition.y > SEA_KM) {
     float gx = texture(uCloud, uv + vec2(0.012, 0.0), 1.6).r - r1;
     float gz = texture(uCloud, uv + vec2(0.0, 0.012), 1.6).r - r1;
     float k = 34.0 / (1.0 + fp * 3.0);
@@ -364,7 +349,7 @@ vec4 sea(vec3 d, float t, float fogT, float px) {
 // CIRRUS
 // paper streaks cut from the tone, hairline on the shadow edge
 vec4 cirrus(vec3 d, float t, float fogT, float px) {
-  vec3 p = uEye + d * t;
+  vec3 p = cameraPosition + d * t;
   vec2 uv = vec2(p.x * 0.8 + p.z * 0.3, p.z - p.x * 0.3) / vec2(60.0, 16.0);
   float dens = texture(uCloud, uv).g;
   float fib = texture(uCloud, uv * vec2(0.5, 6.0) + vec2(0.3, 0.1)).g;
@@ -373,10 +358,10 @@ vec4 cirrus(vec3 d, float t, float fogT, float px) {
   float e = body - 0.76;
   float ew = max(fwidth(e), 1e-5);
   float epx = e / ew;
-  float below = step(uEye.y, CIRRUS_KM);
+  float below = step(cameraPosition.y, CIRRUS_KM);
   float a = clamp(epx + 0.5, 0.0, 1.0) * below;
   if (a < 0.003) return vec4(0.0);
-  float sw = pow(max(0.0, dot(normalize(p.xz - uEye.xz), normalize(uSun.xz))), 2.0);
+  float sw = pow(max(0.0, dot(normalize(p.xz - cameraPosition.xz), normalize(uSun.xz))), 2.0);
   float fog = 1.0 - exp(-t / 260.0);
   float tone = mix(mix(0.12, 0.0, sw), fogT, fog * 0.6);
   float ink = dots(tone);
@@ -389,7 +374,7 @@ vec4 cirrus(vec3 d, float t, float fogT, float px) {
 // LAND
 // sea in ink, land in dots with hatched shadow slopes, inked coast, paper rivers and lights
 vec4 ground(vec3 d, float t, float fogT, float px) {
-  vec3 p = uEye + d * t;
+  vec3 p = cameraPosition + d * t;
   float fp = t * px;
   float m = texture(uCloud, p.xz / 260.0 + 0.13).b;
   float em = m - 0.485;
@@ -399,7 +384,7 @@ vec4 ground(vec3 d, float t, float fogT, float px) {
   float lt = 0.94;
   float shade = 0.0;
   float river = 0.0;
-  if (uEye.y > 8.0) {
+  if (cameraPosition.y > 8.0) {
     vec2 gu = p.xz / 70.0 + 0.31;
     float hgt = texture(uCloud, gu, 1.0).r;
     float hx = texture(uCloud, gu + vec2(0.012, 0.0), 1.0).r;
@@ -421,7 +406,7 @@ vec4 ground(vec3 d, float t, float fogT, float px) {
   ink = max(ink, stroke(em / emw, uLine * 0.7) * (1.0 - smoothstep(0.004, 0.03, fp)));
   // TOWNS
   float cut = 0.0;
-  if (fp < 1.4 && uEye.y > 8.0) {
+  if (fp < 1.4 && cameraPosition.y > 8.0) {
     vec2 g = p.xz / 1.2;
     vec2 cell = floor(g);
     float h = h3(vec3(cell, 8.0));
@@ -499,7 +484,7 @@ float hs(float a, float b) {
   return fract(sin(a * 12.9898 + b * 78.233) * 43758.5453);
 }
 float speed(vec2 ndc) {
-  vec2 asp = vec2(uAspect, 1.0);
+  vec2 asp = vec2(ASPECT, 1.0);
   float pxN = 2.0 / uRes.y;
   float l = 0.0;
   vec2 v = (ndc - uFocus.xy) * asp;
@@ -511,8 +496,7 @@ float speed(vec2 ndc) {
     float h = hs(id, uBoil);
     float r0 = mix(0.3, 0.85, hs(id, uBoil + 3.1)) * (1.3 - 0.4 * uFocus.z);
     float hw = mix(0.06, 0.2, hs(id, 9.0)) * smoothstep(r0, r0 + 1.2, r) * step(h, 0.25 + 0.4 * uFocus.z);
-    hw *= 1.0 - gFade;
-    float aa = pxN / max(r * 6.2832 / N, 1e-4);
+      float aa = pxN / max(r * 6.2832 / N, 1e-4);
     l = smoothstep(hw + aa, hw - aa, abs(fract(s) - 0.5)) * step(r0, r);
   }
   if (uFocus.w > 0.002) {
@@ -527,7 +511,7 @@ float speed(vec2 ndc) {
     float len = mix(0.25, 0.7, hs(id, 5.0));
     float g = fract(dot(p, f) / per + h + uTime * mix(1.2, 2.6, h));
     float taper = sin(3.1416 * clamp(g / len, 0.0, 1.0));
-    float hw = 0.34 * taper * step(hs(id, uBoil + 1.7), 0.12 + 0.3 * uFocus.w) * (1.0 - gFade);
+    float hw = 0.34 * taper * step(hs(id, uBoil + 1.7), 0.12 + 0.3 * uFocus.w);
     float aa = 1.0 / lane;
     float pl = smoothstep(hw + aa, hw - aa, abs(fract(s) - 0.5)) * step(g, len);
     l = max(l, pl * smoothstep(0.12, 0.4, r));
@@ -539,10 +523,10 @@ void main() {
   vec2 fc = gl_FragCoord.xy;
   vec2 uv = fc / uRes;
   vec2 ndc = uv * 2.0 - 1.0;
-  vec2 cam = vec2((ndc.x - uShift.x) * uTan * uAspect, (ndc.y - uShift.y) * uTan);
-  vec3 d = normalize(uFwd + uRight * cam.x + uUp * cam.y);
-  float px = 2.0 * uTan / uRes.y;
-  float alt = uEye.y;
+  vec2 cam = vec2((ndc.x - SHIFT.x) * TAN * ASPECT, (ndc.y - SHIFT.y) * TAN);
+  vec3 d = normalize(FWD + RIGHT * cam.x + UP * cam.y);
+  float px = 2.0 * TAN / uRes.y;
+  float alt = cameraPosition.y;
 
   // SCREENS
   vec2 q = mat2(0.7071, 0.7071, -0.7071, 0.7071) * fc / uCell;
@@ -553,12 +537,9 @@ void main() {
   vec2 qa = mat2(0.966, 0.259, -0.259, 0.966) * fc / (uCell * 0.85);
   gAcc = 0.5 + 0.25 * (cos(6.2832 * qa.x) + cos(6.2832 * qa.y));
   gAccW = max(fwidth(gAcc) * 0.6, 1e-3);
-  vec2 css = fc / uLine;
-  float band = max(smoothstep(uBand.y, uBand.x, uv.y) * 0.9, smoothstep(uBand.z, uBand.w, uv.y) * 0.85);
-  gFade = max(max(clear(uBox[0], css), clear(uBox[1], css)) * 0.97, band);
   gLift = 0.0;
   if (uFlash > 0.0) {
-    float k = max(0.0, dot(d, normalize(uBurst.xyz - uEye)));
+    float k = max(0.0, dot(d, normalize(uBurst.xyz - cameraPosition)));
     gLift = uFlash * (0.12 + 0.9 * pow(k, 6.0));
   }
 
@@ -638,15 +619,15 @@ void main() {
 
 // TRAIL
 // aStrand: phase, spread, width, hue; aMeta: row, head, count, kind
-export const TRAIL_VS = `#version 300 es
-precision highp float;
+export const TRAIL_VS = `precision highp float;
 precision highp sampler2D;
 ${CAMERA}
 uniform sampler2D uHist;
 uniform float uTime;
 uniform vec3 uWind;
-layout(location = 0) in vec4 aStrand;
-layout(location = 1) in vec4 aMeta;
+in vec2 position;
+in vec4 aStrand;
+in vec4 aMeta;
 out float vAcross;
 out float vT;
 out float vBright;
@@ -660,8 +641,8 @@ vec4 at(int row, int i) {
 void main() {
   int row = int(aMeta.x);
   int count = int(aMeta.z);
-  int i = gl_VertexID >> 1;
-  float side = float(gl_VertexID & 1) * 2.0 - 1.0;
+  int i = int(position.x);
+  float side = position.y;
   bool guide = aMeta.w > 1.5;
   int last = max(count - 1, 0);
   int ic = min(i, last);
@@ -686,9 +667,9 @@ void main() {
   vec4 b = project(c + T * max(0.002, abs(a.w) * 0.01));
   vec2 sa = a.xy / max(a.w, 1e-4);
   vec2 sb = b.xy / max(b.w, 1e-4);
-  vec2 dir = (sb - sa) * vec2(uAspect, 1.0);
+  vec2 dir = (sb - sa) * vec2(ASPECT, 1.0);
   dir = dot(dir, dir) > 1e-12 ? normalize(dir) : vec2(1.0, 0.0);
-  vec2 nrm = vec2(-dir.y, dir.x) / vec2(uAspect, 1.0);
+  vec2 nrm = vec2(-dir.y, dir.x) / vec2(ASPECT, 1.0);
   float ww = (0.0012 + 0.04 * age + 0.006 * sqrt(age)) * aStrand.z;
   float px = ww / kmPerPx(a.w);
   float minPx = guide ? 0.8 : (aMeta.w > 0.5 ? 1.0 : 2.8) * aStrand.z;
@@ -707,8 +688,7 @@ void main() {
 // METEOR LAYER
 // premultiplied: r accent heat, g ink tone x cover, b white heat, a solid cover
 
-export const TRAIL_FS = `#version 300 es
-precision highp float;
+export const TRAIL_FS = `precision highp float;
 in float vAcross;
 in float vT;
 in float vBright;
@@ -736,20 +716,19 @@ void main() {
 
 // SPARKS
 // aL: age, life, size, kind; streaked by motion relative to the camera
-export const SPARK_VS = `#version 300 es
-precision highp float;
+export const SPARK_VS = `precision highp float;
 ${CAMERA}
-${CORNER}
 uniform vec3 uCamVel;
-layout(location = 0) in vec3 aP;
-layout(location = 1) in vec3 aV;
-layout(location = 2) in vec4 aL;
+in vec2 position;
+in vec3 aP;
+in vec3 aV;
+in vec4 aL;
 out vec2 vQ;
 out float vT;
 out float vKind;
 out float vB;
 void main() {
-  vec2 q = corner();
+  vec2 q = position;
   vQ = q;
   vT = aL.x / max(aL.y, 1e-3);
   vKind = aL.w;
@@ -762,7 +741,7 @@ void main() {
   }
   vec2 sa = a.xy / a.w;
   vec2 sb = b.xy / b.w;
-  vec2 d = (sa - sb) * vec2(uAspect, 1.0) * uRes.y * 0.5;
+  vec2 d = (sa - sb) * vec2(ASPECT, 1.0) * uRes.y * 0.5;
   float len = length(d) * (aL.w > 3.5 ? 0.2 : 1.0);
   vec2 dir = len > 1e-4 ? normalize(d) : vec2(1.0, 0.0);
   float spx = aL.z * 0.00035 / kmPerPx(a.w);
@@ -771,11 +750,10 @@ void main() {
   len = min(len, 110.0); // change for longer speed streaks
   vec2 mid = (sa + sb) * 0.5;
   vec2 off = dir * q.x * (len * 0.5 + s) + vec2(-dir.y, dir.x) * q.y * s;
-  gl_Position = vec4(mid + off / (vec2(uAspect, 1.0) * uRes.y * 0.5), 0.0, 1.0);
+  gl_Position = vec4(mid + off / (vec2(ASPECT, 1.0) * uRes.y * 0.5), 0.0, 1.0);
 }`;
 
-export const SPARK_FS = `#version 300 es
-precision highp float;
+export const SPARK_FS = `precision highp float;
 in vec2 vQ;
 in float vT;
 in float vKind;
@@ -795,13 +773,12 @@ void main() {
 
 // SPRITES
 // head, fireball, shock ring, debris cloud; aS: radius km, light, kind, seed
-export const SPRITE_VS = `#version 300 es
-precision highp float;
+export const SPRITE_VS = `precision highp float;
 ${CAMERA}
-${CORNER}
-layout(location = 0) in vec3 aP;
-layout(location = 1) in vec3 aD;
-layout(location = 2) in vec4 aS;
+in vec2 position;
+in vec3 aP;
+in vec3 aD;
+in vec4 aS;
 out vec2 vPx;
 out float vR;
 out vec2 vDir;
@@ -809,7 +786,7 @@ out vec4 vS;
 out vec3 vTint;
 out float vExt;
 void main() {
-  vec2 q = corner();
+  vec2 q = position;
   float kind = aS.z;
   vS = aS;
   vTint = aD;
@@ -823,19 +800,16 @@ void main() {
   ext = min(ext, uRes.y * 1.4);
   vExt = ext;
   vec4 b = project(aP + aD * max(0.001, c.w * 0.01));
-  vec2 dd = (b.xy / max(b.w, 1e-4) - c.xy / c.w) * vec2(uAspect, 1.0);
+  vec2 dd = (b.xy / max(b.w, 1e-4) - c.xy / c.w) * vec2(ASPECT, 1.0);
   vDir = dot(dd, dd) > 1e-12 ? normalize(dd) : vec2(-1.0, 0.0);
   vPx = q * ext;
   vR = rpx;
-  c.xy += vPx * 2.0 / (vec2(uAspect, 1.0) * uRes.y) * c.w;
+  c.xy += vPx * 2.0 / (vec2(ASPECT, 1.0) * uRes.y) * c.w;
   gl_Position = c;
 }`;
 
-export const SPRITE_FS = `#version 300 es
-precision highp float;
-uniform vec3 uRight;
-uniform vec3 uUp;
-uniform vec3 uFwd;
+export const SPRITE_FS = `precision highp float;
+${CAMERA}
 uniform vec4 uBite;
 uniform vec4 uCrack;
 in vec2 vPx;
@@ -861,7 +835,7 @@ void main() {
   if (kind < 0.5) {
     // HEAD
     vec3 U = normalize(vTint);
-    vec2 U2 = vec2(dot(U, uRight), dot(U, uUp));
+    vec2 U2 = vec2(dot(U, RIGHT), dot(U, UP));
     vec2 f = vDir;
     vec2 s = vec2(-f.y, f.x);
     float u = dot(p, f);
@@ -885,7 +859,7 @@ void main() {
     float ang = atan(g.y, g.x);
     float lump = 0.13 * sin(ang * 3.0 + seed * 20.0) + 0.08 * sin(ang * 5.0 - seed * 13.0);
     lump = 1.0 + (lump + 0.04 * sin(ang * 9.0 + seed * 7.0)) * (1.0 - 0.6 * worn);
-    vec2 B2 = vec2(dot(uBite.xyz, uRight), dot(uBite.xyz, uUp));
+    vec2 B2 = vec2(dot(uBite.xyz, RIGHT), dot(uBite.xyz, UP));
     float bl = length(B2);
     if (isMain && uBite.w > 0.01 && bl > 0.05) {
       float depth = 0.3 * sqrt(uBite.w) * bl;
@@ -898,7 +872,7 @@ void main() {
     }
     vec2 q = g / lump;
     vec3 nv = vec3(q, sqrt(max(0.0, 1.0 - dot(q, q))));
-    vec3 N = normalize(uRight * nv.x + uUp * nv.y - uFwd * nv.z);
+    vec3 N = normalize(RIGHT * nv.x + UP * nv.y - FWD * nv.z);
     vec3 N0 = N;
     vec3 cp = N * 2.6 + seed * 7.0;
     vec3 cell = floor(cp);

@@ -1,5 +1,4 @@
-import type { Opts } from "./gl";
-import type { Specimen } from "./specimen";
+import type { Opts, Rust } from "./rust";
 
 export type Sink = {
   age: (age: number, playing: boolean) => void;
@@ -20,7 +19,7 @@ export const CALLS = [
   "tune",
 ] as const;
 type Call = (typeof CALLS)[number];
-type Driver = Pick<Specimen, Call | "dispose">;
+type Driver = Pick<Rust, Call | "dispose">;
 
 export type ToWorker =
   { t: "init"; canvas: OffscreenCanvas; opts: Opts } | { t: Call; a: unknown[] };
@@ -61,10 +60,11 @@ export function mount(canvas: HTMLCanvasElement, sink: Sink, opts: Opts) {
   }
 
   async function inPage(): Promise<Driver> {
-    const { Specimen } = await import("./specimen");
-    const p = new Specimen(canvas, opts);
+    const { Rust } = await import("./rust");
+    const p = new Rust(canvas, opts);
     p.onAge = sink.age;
     p.onShown = sink.shown;
+    p.onFail = fail;
     const lost = (e: Event) => {
       e.preventDefault();
       fail();
@@ -149,9 +149,8 @@ export function mount(canvas: HTMLCanvasElement, sink: Sink, opts: Opts) {
 
   return {
     setAge: (t: number) => driver?.setAge(t),
-    play: (on: boolean) => driver?.play(on),
-    tune: (h: number, s: number, sc: number, f: number, tone: number) =>
-      driver?.tune(h, s, sc, f, tone),
+    play: (on: boolean, until?: number) => driver?.play(on, until),
+    tune: (h: number, s: number, f: number, tone: number) => driver?.tune(h, s, f, tone),
     dispose,
   };
 }

@@ -985,9 +985,9 @@ export class Rust {
       this.faceMesh[f].visible = near > 0.8;
       for (const m of this.layers[f])
         m.visible = near > 0.8 && (this.u.uAge.value as number) > HOLE_Y;
-      this.chipMesh[f].visible = near > -1.5;
+      this.chipMesh[f].visible = true;
       this.faceCast[f].visible = lit;
-      this.chipCast[f].visible = lit && near > -1.5;
+      this.chipCast[f].visible = lit;
     }
     this.evolve();
     r.setRenderTarget(this.shadow);

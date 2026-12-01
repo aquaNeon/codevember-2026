@@ -6,8 +6,9 @@ const DAY = 11;
 const IDLE_MS = 1200; // change max idle wait here
 const YEARS = 40;
 const AUTOPLAY_MS = 900;
-const REDUCED_AGE = 0.45;
-const KNOBS = ["humidity", "salt", "scale", "flake"] as const;
+const REDUCED_AGE = 0.6;
+const AUTOPLAY_TO = 0.6; // change where the opening run stops here
+const KNOBS = ["humidity", "salt", "flake"] as const;
 
 // READOUT
 const SURFACE: [number, string][] = [
@@ -83,15 +84,17 @@ if (root && !root.hasAttribute("data-cv-mounted")) {
             root.setAttribute("data-cv-live", "");
             if (!reduced && !params.has("age"))
               setTimeout(() => {
-                if (!seeking && Number(scrub?.value ?? 0) === 0) block.play(true);
+                if (!seeking && Number(scrub?.value ?? 0) === 0) block.play(true, AUTOPLAY_TO);
               }, AUTOPLAY_MS);
           },
           fail: still,
         },
         {
           reducedMotion: reduced,
+          coarse: matchMedia("(pointer: coarse)").matches,
           forceGl: params.has("gl"),
-          age: age0,
+          perf: params.has("perf"),
+          age: age0 * YEARS,
         },
       );
       if (import.meta.env.DEV && params.has("debug")) Object.assign(window, { block });
@@ -103,7 +106,7 @@ if (root && !root.hasAttribute("data-cv-mounted")) {
           if (k && o) o.textContent = k.value;
         });
         const tone = tones.find((t) => t.checked)?.value === "1" ? 1 : 0;
-        block.tune(v[0], v[1], v[2], v[3], tone);
+        block.tune(v[0], v[1], v[2], tone);
       };
       for (const k of knobs) k?.addEventListener("input", tune);
       for (const t of tones) t.addEventListener("change", tune);

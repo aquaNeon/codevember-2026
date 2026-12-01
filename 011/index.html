@@ -6,7 +6,7 @@
     <title>Rust · Codevember 011</title>
     <meta
       name="description"
-      content="A bolted steel block that rusts over forty years on a timeline you can scrub. Codevember day 11."
+      content="A bolted steel cube that rusts over forty years on a timeline you can scrub. Codevember day 11."
     />
     <link
       rel="preload"
@@ -24,13 +24,13 @@
     />
     <link rel="preload" href="/stills/011-steel.webp" as="image" fetchpriority="high" />
     <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
-    <meta name="theme-color" content="#16191c" />
+    <meta name="theme-color" content="#08090a" />
     <style>
-      /* STEEL ROOM */
+      /* STUDIO */
       /* doubled selector beats the shared sheet that loads after it */
       :root:root {
-        --bone: #16191c;
-        --bone-hi: #1d2125;
+        --bone: #08090a;
+        --bone-hi: #101214;
         --ink: #ece6dc;
         --muted: #a39d93;
         --rule: rgb(236 230 220 / 0.14);
@@ -45,10 +45,10 @@
         opacity: 0.1;
       }
       /* FIRST PAINT */
-      /* placed by FRAME in specimen.ts; the canvas fades in over it */
+      /* placed by FRAME in rust.ts; the canvas fades in over it */
       .still {
         --focal: 1;
-        --centre: 0.53;
+        --centre: 0.535;
         position: absolute;
         inset: 0;
         background: var(--bone);
@@ -66,8 +66,8 @@
       }
       @media (max-aspect-ratio: 4/5) {
         .still {
-          --focal: 1.398;
-          --centre: 0.47;
+          --focal: 1.122;
+          --centre: 0.54;
         }
       }
       .cv-figure canvas {
@@ -107,7 +107,7 @@
         display: none;
       }
       /* STILL */
-      /* no webgl: the block at 40 years */
+      /* no webgl: the cube at 40 years */
       [data-cv-still] .still::before {
         background-image: url("/stills/011-rust.webp");
       }
@@ -280,7 +280,7 @@
         .knobs-body {
           width: min(220px, calc(100vw - 2 * var(--gutter)));
           padding: 10px 14px 14px;
-          background: rgb(22 25 28 / 0.88);
+          background: rgb(8 9 10 / 0.88);
           border: 1px solid var(--rule);
         }
         .knobs-toggle[aria-expanded="false"] + .knobs-body {
@@ -310,12 +310,12 @@
         <canvas
           data-cv-canvas
           tabindex="0"
-          aria-label="A machined steel block with a hex bolt in each corner of its faces, on a turned steel pedestal. Drag to turn it, or use the arrow keys. Enter plays the years."
+          aria-label="A welded steel cube with hex bolts sunk into its faces, floating in the dark. Drag to turn it, click to knock rust loose, or use the arrow keys. Enter plays the years."
         ></canvas>
         <div
           class="still"
           role="img"
-          aria-label="A machined steel block with hex bolts set into its faces, on a turned steel pedestal"
+          aria-label="A welded steel cube with hex bolts sunk into its faces, floating in the dark"
         ></div>
       </div>
 
@@ -325,8 +325,8 @@
         <span class="mono">No. 11</span>
         <h1>Rust<em>.</em></h1>
         <p>
-          <em>Forty years, in salt air.</em> Play or scrub the years. Drag the block to turn it; the
-          knobs set the weather.
+          <em>Forty years, in salt air.</em> Play or scrub the years. Drag the cube to turn it,
+          click to knock rust loose; the knobs set the weather.
         </p>
       </section>
 

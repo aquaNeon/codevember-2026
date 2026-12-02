@@ -6,7 +6,7 @@
     <title>Fold · Codevember 001</title>
     <meta
       name="description"
-      content="A lump of soft dough you stretch and fold over itself. Codevember day 1."
+      content="A ball of heavy blue cloth, folded and stitched. Tap it and the folds ripple. Codevember day 1."
     />
     <link
       rel="preload"
@@ -23,51 +23,203 @@
       crossorigin
     />
     <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
-    <meta name="theme-color" content="#e6dfd3" />
+    <meta name="theme-color" content="#08090a" />
     <style>
-      :root {
-        --accent: #a86a32;
+      /* DARK */
+      /* light type on black; doubled selector wins over the shared sheet */
+      :root:root {
+        --bone: #08090a;
+        --bone-hi: #08090a;
+        --ink: #e9ebe4;
+        --muted: #989c92;
+        --rule: rgb(233 235 228 / 0.16);
+        --accent: #3f9bd6;
+        color-scheme: dark;
+      }
+      html,
+      body {
+        background: #08090a;
+      }
+      body::after {
+        mix-blend-mode: screen;
+        opacity: 0.03;
+      }
+      /* TITLE */
+      /* room for the descender to clear the intro */
+      .cv-title.cv-title h1 {
+        margin-bottom: 0.2em;
       }
       .cv-figure canvas {
         touch-action: none;
+        user-select: none;
         opacity: 0;
-        transition: opacity 0.6s cubic-bezier(0.2, 0.7, 0.1, 1);
+        transition: opacity 1.2s cubic-bezier(0.2, 0.7, 0.1, 1);
       }
       .cv-figure canvas[data-cv-shown] {
         opacity: 1;
+      }
+      .cv-figure canvas:focus-visible {
+        outline: 1px solid var(--ink);
+        outline-offset: -8px;
       }
       .fig {
         position: fixed;
         top: 64px;
         right: var(--gutter);
+        margin: 0;
         color: var(--muted);
         text-align: right;
       }
-      .still,
+      .fig em {
+        font: italic 400 15px/1.4 var(--serif);
+        letter-spacing: 0;
+        text-transform: none;
+      }
       .live-only {
         visibility: hidden;
       }
       [data-cv-live] .live-only {
         visibility: visible;
       }
-      [data-cv-still] .cv-figure canvas,
-      [data-cv-still] [data-cv-hint] {
+      /* STILL */
+      /* pre-rendered, only without webgl */
+      .cv-figure canvas {
+        position: relative;
+        z-index: 1;
+      }
+      /* STILL LAYOUT */
+      /* mirrors FRAME in cloth.ts */
+      .cv-figure {
+        container-type: size;
+      }
+      .still {
+        position: absolute;
+        top: 50.5cqh;
+        left: 60%;
+        width: min(90cqw, 90cqh);
+        aspect-ratio: 1;
+        translate: -50% -50%;
+        background: url("/stills/001-wide.webp") center / contain no-repeat;
+      }
+      @container (aspect-ratio < 11 / 10) {
+        .still {
+          top: 57cqh;
+          left: 50%;
+          width: min(109cqw, 109cqh);
+          background-image: url("/stills/001-tall.webp");
+        }
+      }
+      [data-cv]:not([data-cv-still]) .still {
         display: none;
       }
-      [data-cv-still] .still {
-        visibility: visible;
-        position: absolute;
-        inset: 0;
-        background: url("/stills/001-wide.webp") center / cover no-repeat;
+      [data-cv-still] [data-cv-canvas] {
+        display: none;
       }
-      @media (max-aspect-ratio: 4 / 5) {
-        [data-cv-still] .still {
-          background-image: url("/stills/001-tall.webp");
+      /* FOLD */
+      input[type="range"] {
+        -webkit-appearance: none;
+        appearance: none;
+        display: block;
+        width: 100%;
+        height: 24px;
+        margin: 0;
+        background: none;
+        cursor: pointer;
+        touch-action: none;
+      }
+      input[type="range"]::-webkit-slider-runnable-track {
+        height: 1px;
+        background: var(--ink);
+      }
+      input[type="range"]::-moz-range-track {
+        height: 1px;
+        background: var(--ink);
+      }
+      input[type="range"]::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        width: 12px;
+        height: 12px;
+        margin-top: -5.5px;
+        border-radius: 50%;
+        background: var(--ink);
+      }
+      input[type="range"]::-moz-range-thumb {
+        width: 12px;
+        height: 12px;
+        border: 0;
+        border-radius: 50%;
+        background: var(--ink);
+      }
+      input[type="range"]:focus-visible {
+        outline: 1px solid var(--ink);
+        outline-offset: 4px;
+      }
+
+      .knob {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        width: 196px;
+      }
+      .knob span {
+        color: var(--muted);
+        text-align: left;
+      }
+      .knob output {
+        font-variant-numeric: tabular-nums;
+      }
+      .knob input {
+        grid-column: 1 / -1;
+      }
+      .cv-hud dd {
+        font-variant-numeric: tabular-nums;
+        min-width: 10ch;
+      }
+      /* SHORT */
+      /* landscape phones, title and readout clear the cloth */
+      @media (max-height: 480px) and (min-width: 641px) {
+        .cv-title.cv-title h1 {
+          font-size: 76px;
+        }
+        .cv-hud {
+          gap: 2px;
+        }
+        .cv-hud dl {
+          grid-auto-flow: column;
+          grid-template-columns: none;
+          gap: 0 14px;
+        }
+        .cv-hud dt {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+        }
+        .cv-hud dd {
+          min-width: 0;
         }
       }
       @media (max-width: 640px) {
         .fig {
           display: none;
+        }
+        .cv-hud {
+          gap: 8px;
+        }
+        .cv-hud dl {
+          grid-auto-flow: column;
+          grid-template-columns: none;
+          gap: 0 14px;
+        }
+        .cv-hud dt {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+        }
+        .cv-hud dd {
+          min-width: 0;
         }
       }
     </style>
@@ -83,29 +235,39 @@
       <div class="cv-figure">
         <canvas
           data-cv-canvas
-          aria-label="A lump of dough on a bench. Drag an edge up and over to fold it."
+          tabindex="0"
+          aria-label="A ball of stitched blue cloth, folded into a quilted pattern. Drag or use the arrow keys to turn it, click or press Enter to send a ripple of folds across it."
         ></canvas>
-        <div class="still" role="img" aria-label="A lump of dough"></div>
+        <div class="still" role="img" aria-label="A ball of folded blue quilted cloth"></div>
       </div>
 
-      <p class="fig mono">Fig. 1<br />Dough, 400 g</p>
+      <p class="fig mono">Fig. 1<br /><em>Stitched cloth</em></p>
 
       <section class="cv-title">
         <span class="mono">No. 01</span>
         <h1>Fold<em>.</em></h1>
-        <p>
-          <em>Stretch, fold, repeat.</em> Grab the dough by an edge, pull it up and lay it over
-          itself. Four folds, then let it rest.
-        </p>
+        <p><em>One piece of cloth, folded.</em> Tap it.</p>
       </section>
 
-      <aside class="cv-hud mono" aria-live="polite">
-        <dl class="live-only">
-          <dt>Folds</dt>
-          <dd data-cv-folds>0 / 4</dd>
+      <aside class="cv-hud mono live-only">
+        <dl>
+          <dt>State</dt>
+          <dd data-cv-state>Folded</dd>
         </dl>
-        <span data-cv-hint>Lift an edge, fold it over</span>
-        <button type="button" class="cv-btn live-only" data-cv-reset>New dough</button>
+        <label class="knob">
+          <span>Fold</span><output data-cv-fold>60 %</output>
+          <input
+            type="range"
+            data-cv-scrub
+            min="0"
+            max="100"
+            step="0.1"
+            value="60"
+            aria-label="Fold"
+            aria-valuetext="60 %"
+          />
+        </label>
+        <button type="button" class="cv-btn" data-cv-ripple>Ripple</button>
       </aside>
     </main>
     <script type="module" src="./main.ts"></script>

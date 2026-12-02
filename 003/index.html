@@ -6,7 +6,7 @@
     <title>Melt · Codevember 003</title>
     <meta
       name="description"
-      content="A word that runs down the screen like hot paint. Codevember day 3."
+      content="A sketchbook page in pencil and watercolour: an ice cube drops, sweats, slumps and melts away, leaving the lemon that was frozen inside. Codevember day 3."
     />
     <link
       rel="preload"
@@ -23,85 +23,100 @@
       crossorigin
     />
     <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
-    <meta name="theme-color" content="#0b0806" />
+    <meta name="theme-color" content="#ece7dc" />
     <style>
-      /* DARK ROOM */
-      /* doubled selector beats the shared sheet loaded after it */
+      /* PAPER */
+      /* doubled selector wins over the shared sheet */
       :root:root {
-        --bone: #050405;
-        --bone-hi: #0b090b;
-        --ink: #efe4d4;
-        --muted: #9c8f7e;
-        --rule: rgb(239 228 212 / 0.14);
-        --accent: #c9ff3d;
-        color-scheme: dark;
+        --bone: #ece7dc;
+        --bone-hi: #ece7dc;
+        --accent: #3d4f86;
       }
-      body::after {
-        mix-blend-mode: screen;
-        opacity: 0.12;
+      html,
+      body {
+        background: #ece7dc;
+      }
+      .cv-title.cv-title h1 {
+        margin-bottom: 0.2em;
       }
       .cv-figure canvas {
-        position: relative;
         touch-action: none;
+        user-select: none;
+        opacity: 0;
+        transition: opacity 1.2s cubic-bezier(0.2, 0.7, 0.1, 1);
+      }
+      .cv-figure canvas[data-cv-shown] {
+        opacity: 1;
+      }
+      .cv-figure canvas:focus-visible {
+        outline: 1px solid var(--ink);
+        outline-offset: -8px;
       }
       .fig {
         position: fixed;
         top: 64px;
         right: var(--gutter);
+        margin: 0;
         color: var(--muted);
         text-align: right;
       }
-      .still,
+      .fig em {
+        font: italic 400 15px/1.4 var(--serif);
+        letter-spacing: 0;
+        text-transform: none;
+      }
       .live-only {
         visibility: hidden;
       }
       [data-cv-live] .live-only {
         visibility: visible;
       }
-      [data-cv-still] .cv-figure canvas {
+      /* STILL */
+      .cv-figure canvas {
+        position: relative;
+        z-index: 1;
+      }
+      .still {
+        position: absolute;
+        inset: 0;
+        background: #ece7dc url("/stills/003-wide.webp") center / cover no-repeat;
+      }
+      @media (aspect-ratio < 1) {
+        .still {
+          background-image: url("/stills/003-tall.webp");
+        }
+      }
+      [data-cv]:not([data-cv-still]) .still {
         display: none;
       }
-      [data-cv-still] .still {
-        visibility: visible;
-        position: absolute;
-        left: 50%;
-        top: 36%;
-        translate: -50% -50%;
-        font: 400 clamp(120px, 26vw, 340px) / 1 var(--serif);
-        background: linear-gradient(180deg, #f2ff4d 30%, #4dff8f 55%, #1ab3ff 80%);
-        -webkit-background-clip: text;
-        background-clip: text;
-        color: transparent;
+      [data-cv-still] [data-cv-canvas] {
+        display: none;
       }
-      .word {
-        font: inherit;
-        color: var(--ink);
-        background: none;
-        border: 0;
-        border-bottom: 1px solid var(--rule);
-        width: 10ch;
-        text-align: right;
-        padding: 2px 0;
-      }
-      .word:focus-visible {
-        outline: none;
-        border-bottom-color: var(--ink);
-      }
-      .sr-only {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
-      }
-      .row {
-        display: flex;
-        gap: 8px;
+      .cv-hud dd {
+        font-variant-numeric: tabular-nums;
+        min-width: 7ch;
       }
       @media (max-width: 640px) {
         .fig {
           display: none;
+        }
+        .cv-hud {
+          gap: 8px;
+        }
+        .cv-hud dl {
+          grid-auto-flow: column;
+          grid-template-columns: none;
+          gap: 0 14px;
+        }
+        .cv-hud dt {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+        }
+        .cv-hud dd {
+          min-width: 0;
         }
       }
     </style>
@@ -117,34 +132,23 @@
       <div class="cv-figure">
         <canvas
           data-cv-canvas
-          aria-label="A word in large serif letters, its paint running down the screen in long coloured streaks. Touch the streaks to send ripples through them."
+          tabindex="0"
+          aria-label="A sketchbook page of six pencil and watercolour panels: an ice cube with a lemon slice inside drops onto a table, sweats, slumps into its puddle, the lemon shows through, then the ice is gone and the slice lies in the water. Tap a panel to replay it."
         ></canvas>
-        <div class="still" aria-hidden="true">melt</div>
+        <div
+          class="still"
+          role="img"
+          aria-label="Six sketchbook panels of an ice cube melting away around a lemon slice"
+        ></div>
       </div>
 
-      <p class="fig mono">Fig. 3<br />Paint, still wet</p>
-      <section class="sr-only">
-        <h1>Melt</h1>
-        <p>A word that runs down the screen like wet paint. Touch the streaks to ripple them.</p>
-      </section>
+      <p class="fig mono">Fig. 3<br /><em>Ice and lemon, cold press</em></p>
 
-      <aside class="cv-hud mono live-only">
-        <label class="row">
-          <span>Word</span>
-          <input
-            class="word mono"
-            data-cv-word
-            value="melt"
-            maxlength="10"
-            spellcheck="false"
-            autocomplete="off"
-          />
-        </label>
-        <div class="row">
-          <button type="button" class="cv-btn" data-cv-palette>acid</button>
-          <button type="button" class="cv-btn" data-cv-pour>Pour again</button>
-        </div>
-      </aside>
+      <section class="cv-title">
+        <span class="mono">No. 03</span>
+        <h1>Melt<em>.</em></h1>
+        <p><em>An ice cube, a lemon, a little time.</em> Tap a panel to see it again.</p>
+      </section>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>

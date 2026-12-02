@@ -1,13 +1,10 @@
 import "../shared/style.css";
 import { mountNav } from "../shared/nav";
+import { mount } from "./host";
 
 const DAY = 1;
-const IDLE_MS = 1200; // change max wait before the scene starts
-const HINT = {
-  fold: "Lift an edge, fold it over",
-  rest: "Four folds. Let it rest",
-  covered: "Resting. New dough for another round",
-} as const;
+const OWN_MS = 600;
+const IDLE_MS = 1200; // change max idle wait here
 
 const root = document.querySelector<HTMLElement>("[data-cv]");
 
@@ -16,37 +13,81 @@ if (root && !root.hasAttribute("data-cv-mounted")) {
   mountNav(DAY);
 
   const canvas = root.querySelector<HTMLCanvasElement>("[data-cv-canvas]");
-  const folds = root.querySelector<HTMLElement>("[data-cv-folds]");
-  const hint = root.querySelector<HTMLElement>("[data-cv-hint]");
-  const reset = root.querySelector<HTMLButtonElement>("[data-cv-reset]");
-  const still = () => root.setAttribute("data-cv-still", "");
+  const q = (s: string) => root.querySelector<HTMLElement>(`[data-cv-${s}]`);
+  const out = { state: q("state"), fold: q("fold") };
+  const scrub = root.querySelector<HTMLInputElement>("[data-cv-scrub]");
+  const params = new URLSearchParams(location.search);
+  const num = (k: string, or: number) => {
+    const v = params.get(k);
+    return v === null ? or : Number(v);
+  };
+  const still = () => {
+    root.removeAttribute("data-cv-live");
+    root.setAttribute("data-cv-still", "");
+  };
+  const text = (el: HTMLElement | null, s: string) => {
+    if (el && el.textContent !== s) el.textContent = s;
+  };
 
-  if (!canvas || new URLSearchParams(location.search).has("still")) still();
+  // FOLD
+  // follows the cloth until the slider is touched
+  let scrubbedMs = -OWN_MS;
+  const show = (pct: number, own: boolean) => {
+    const v = `${Math.round(pct)} %`;
+    text(out.fold, v);
+    if (!scrub) return;
+    if (!own) scrub.value = String(pct);
+    if (scrub.getAttribute("aria-valuetext") !== v) scrub.setAttribute("aria-valuetext", v);
+  };
+  const hud = (fold: number, state: string) => {
+    text(out.state, state);
+    if (performance.now() - scrubbedMs > OWN_MS) show(fold * 100, false);
+  };
+
+  if (!canvas || !("WebGL2RenderingContext" in window) || params.has("still")) still();
   else {
-    // LAZY SCENE
-    // after load + idle, with the gpu warmed in a worker so the first context does not stall
-    afterLoad(() => Promise.all([import("./dough"), warmGpu()]).then(([m]) => m))
-      .then(({ Dough }) => {
-        const dough = new Dough(canvas);
-        if (import.meta.env.DEV && location.search.includes("debug"))
-          Object.assign(window, { dough });
-        root.setAttribute("data-cv-live", "");
-        dough.onState = (n, phase) => {
-          if (folds) folds.textContent = `${n} / 4`;
-          if (hint) hint.textContent = HINT[phase];
-        };
-        reset?.addEventListener("click", () => dough.reset());
-        canvas.addEventListener("webglcontextlost", (e) => {
-          e.preventDefault();
-          dough.dispose();
-          still();
+    afterLoad().then(() => {
+      const m = mount(
+        canvas,
+        {
+          hud,
+          shown: () => {
+            canvas.setAttribute("data-cv-shown", "");
+            root.setAttribute("data-cv-live", "");
+          },
+          fail: still,
+        },
+        {
+          reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+          forceGl: params.has("gl"),
+          coarse: matchMedia("(pointer: coarse)").matches,
+          perf: params.has("perf"),
+          at: num("fold", -1),
+          yaw: num("yaw", NaN),
+          intro: !params.has("fold"),
+          pitch: num("pitch", NaN),
+          zoom: num("zoom", 1),
+          mode: num("mode", 0),
+        },
+      );
+      if (import.meta.env.DEV && params.has("debug"))
+        Object.assign(window, {
+          fold: m,
+          dump: () => import("./dump").then((d) => d.dump(m.raw?.())),
         });
-      })
-      .catch(still);
+      if (params.has("rec")) addEventListener("cv-replay", () => m.replay());
+      root.querySelector("[data-cv-ripple]")?.addEventListener("click", () => m.ripple());
+      scrub?.addEventListener("input", () => {
+        scrubbedMs = performance.now();
+        const pct = Number(scrub.value);
+        show(pct, true);
+        m.scrub(pct / 100);
+      });
+    });
   }
 }
 
-function afterLoad<T>(fn: () => Promise<T>) {
+function afterLoad() {
   return new Promise<void>((done) => {
     const idle = () =>
       "requestIdleCallback" in window
@@ -54,27 +95,5 @@ function afterLoad<T>(fn: () => Promise<T>) {
         : setTimeout(done, 200);
     if (document.readyState === "complete") idle();
     else addEventListener("load", idle, { once: true });
-  }).then(fn);
-}
-
-// WARM UP
-// throwaway webgl2 context in a worker pays gpu start-up off the main thread
-const WARM_MS = 2500; // change warm-up timeout here
-const WARM_SRC = `try{new OffscreenCanvas(1,1).getContext("webgl2")}catch(e){}postMessage(0)`;
-
-function warmGpu() {
-  return new Promise<void>((done) => {
-    if (typeof OffscreenCanvas === "undefined" || typeof Worker === "undefined") return done();
-    const url = URL.createObjectURL(new Blob([WARM_SRC], { type: "text/javascript" }));
-    const w = new Worker(url);
-    const end = () => {
-      clearTimeout(t);
-      w.terminate();
-      URL.revokeObjectURL(url);
-      done();
-    };
-    const t = setTimeout(end, WARM_MS);
-    w.onmessage = end;
-    w.onerror = end;
   });
 }

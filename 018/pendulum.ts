@@ -59,6 +59,7 @@ const MASK_DPR = 1.25;
 const MASK_SAMPLES = 4;
 const MASK_BLUR_PX = 1.7;
 const PIVOT_CLEAR_M = 0.05;
+const SWING_HALF_M = 1.9; // change how far a swing may leave a narrow view
 const START_RAD = -0.27; // change the opening pull here
 const START_YAW = 0.5;
 const START_YAW_V = 1.5;
@@ -723,7 +724,7 @@ export class Pendulum {
     this.linkN = Math.min(MAX_LINKS, Math.round(run / (this.linkW * PITCH)));
     this.chain.thick = this.linkW * 0.5 + 0.0015;
     const k = (dist - SCENE.ballZ) / dist;
-    this.chain.view[0] = this.half.x * k - SCENE.radius * 0.6;
+    this.chain.view[0] = Math.max(SWING_HALF_M, this.half.x * k - SCENE.radius * 0.6);
     this.chain.view[1] = hh * k - SCENE.arm * 0.6;
     this.links.count = this.linkN;
     this.castLinks.count = this.linkN;

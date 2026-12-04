@@ -1,8 +1,9 @@
 import "../shared/style.css";
 import { mountNav } from "../shared/nav";
-import { Threads } from "./threads";
 
 const DAY = 4;
+const IDLE_MS = 1200; // change max idle wait here
+const PALS = ["sage", "blue", "ice", "blush", "clay", "lilac", "night", "mint"];
 
 const root = document.querySelector<HTMLElement>("[data-cv]");
 
@@ -11,31 +12,53 @@ if (root && !root.hasAttribute("data-cv-mounted")) {
   mountNav(DAY);
 
   const canvas = root.querySelector<HTMLCanvasElement>("[data-cv-canvas]");
-  const count = root.querySelector<HTMLElement>("[data-cv-crossings]");
-  const hint = root.querySelector<HTMLElement>("[data-cv-hint]");
-  const stir = root.querySelector<HTMLButtonElement>("[data-cv-stir]");
-  const comb = root.querySelector<HTMLButtonElement>("[data-cv-comb]");
+  const params = new URLSearchParams(location.search);
+  const lite = matchMedia("(pointer: coarse), (max-width: 700px)").matches;
+  const at = params.has("t") ? Number(params.get("t")) : -1;
+  const seed = Number(params.get("seed")) || 0;
+  const shape = Number(params.get("shape")) || 0;
+  const look = params.get("v") === "ink" ? "ink" : "wire";
+  const pal = Math.max(0, PALS.indexOf(params.get("pal") ?? "blush"));
+  root.setAttribute("data-cv-look", look);
+  root.setAttribute("data-cv-pal", String(pal));
+  const still = () => root.setAttribute("data-cv-still", "");
 
-  if (canvas) {
-    try {
-      const threads = new Threads(canvas);
-      if (import.meta.env.DEV && location.search.includes("debug"))
-        Object.assign(window, { threads });
-      root.setAttribute("data-cv-live", "");
-      threads.onState = (n) => {
-        if (count) count.textContent = String(n);
-        if (hint)
-          hint.textContent =
-            n === 0
-              ? "Stir to tangle"
-              : n > 24
-                ? "Comb it out, slow and straight"
-                : "Stir more, or comb it out";
-      };
-      stir?.addEventListener("click", () => threads.stir());
-      comb?.addEventListener("click", () => threads.comb());
-    } catch {
-      root.setAttribute("data-cv-still", "");
-    }
+  if (!canvas || !("WebGL2RenderingContext" in window) || params.has("still")) still();
+  else {
+    // BOOT
+    // after load and idle; curve drawing and the gpu start off this thread
+    afterLoad(() => import("./stage"))
+      .then(({ Stage }) =>
+        Stage.create(canvas, {
+          lite,
+          at,
+          seed,
+          shape,
+          look,
+          pal,
+        }),
+      )
+      .then((stage) => {
+        if (import.meta.env.DEV && params.has("debug")) Object.assign(window, { stage });
+        if (params.has("rec")) addEventListener("cv-replay", () => stage.replay());
+        root.setAttribute("data-cv-live", "");
+        stage.onShown = () => canvas.setAttribute("data-cv-shown", "");
+        stage.onLost = () => {
+          stage.dispose();
+          still();
+        };
+      })
+      .catch(still);
   }
+}
+
+function afterLoad<T>(fn: () => Promise<T>) {
+  return new Promise<void>((done) => {
+    const idle = () =>
+      "requestIdleCallback" in window
+        ? requestIdleCallback(() => done(), { timeout: IDLE_MS })
+        : setTimeout(done, 200);
+    if (document.readyState === "complete") idle();
+    else addEventListener("load", idle, { once: true });
+  }).then(fn);
 }

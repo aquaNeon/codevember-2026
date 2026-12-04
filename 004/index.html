@@ -6,7 +6,7 @@
     <title>Tangle · Codevember 004</title>
     <meta
       name="description"
-      content="Seven inked threads on paper. Stir to tangle them, comb to work them loose. Codevember day 4."
+      content="Thousands of thin wires curled into a fluffy tangle, flying from a torus into a knot and back. Codevember day 4."
     />
     <link
       rel="preload"
@@ -23,37 +23,116 @@
       crossorigin
     />
     <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
-    <meta name="theme-color" content="#ebe5da" />
+    <meta name="theme-color" content="#ecd8d3" />
     <style>
+      /* PAPER */
+      /* cream to match the gl clear; the wire look swaps to its palette */
+      :root:root {
+        --bone: #efe9dc;
+        --bone-hi: #efe9dc;
+        --accent: #1c1a17;
+      }
+      :root:root:has([data-cv-look="wire"]) {
+        --bone: #6b827b;
+        --bone-hi: #6b827b;
+        --ink: #0c1a15;
+        --muted: #1d302a;
+        --rule: rgb(12 26 21 / 0.2);
+        --accent: #d4f5e4;
+        color-scheme: light;
+      }
+      :root:root:has([data-cv-look="wire"][data-cv-pal="1"]) {
+        --bone: #e6e3dc;
+        --bone-hi: #e6e3dc;
+        --ink: #0d1430;
+        --muted: #5f6270;
+        --rule: rgb(13 20 48 / 0.16);
+        --accent: #1d5be6;
+        color-scheme: light;
+      }
+      :root:root:has([data-cv-look="wire"][data-cv-pal="2"]) {
+        --bone: #cfe0ea;
+        --bone-hi: #cfe0ea;
+        --ink: #0e2a38;
+        --muted: #3c5664;
+        --rule: rgb(14 42 56 / 0.16);
+        --accent: #2b84b0;
+        color-scheme: light;
+      }
+      :root:root:has([data-cv-look="wire"][data-cv-pal="3"]) {
+        --bone: #ecd8d3;
+        --bone-hi: #ecd8d3;
+        --ink: #3a0c16;
+        --muted: #6e4048;
+        --rule: rgb(58 12 22 / 0.16);
+        --accent: #c8475a;
+        color-scheme: light;
+      }
+      :root:root:has([data-cv-look="wire"][data-cv-pal="4"]) {
+        --bone: #e8ddcc;
+        --bone-hi: #e8ddcc;
+        --ink: #2e1208;
+        --muted: #6a4a38;
+        --rule: rgb(46 18 8 / 0.16);
+        --accent: #c0582a;
+        color-scheme: light;
+      }
+      :root:root:has([data-cv-look="wire"][data-cv-pal="5"]) {
+        --bone: #d8d3ea;
+        --bone-hi: #d8d3ea;
+        --ink: #1a1240;
+        --muted: #545070;
+        --rule: rgb(26 18 64 / 0.16);
+        --accent: #6a52c8;
+        color-scheme: light;
+      }
+      :root:root:has([data-cv-look="wire"][data-cv-pal="6"]) {
+        --bone: #14171c;
+        --bone-hi: #14171c;
+        --ink: #ece8dc;
+        --muted: #9aa0a6;
+        --rule: rgb(236 232 220 / 0.16);
+        --accent: #e6c24a;
+        color-scheme: dark;
+      }
+      :root:root:has([data-cv-look="wire"][data-cv-pal="7"]) {
+        --bone: #d6e9df;
+        --bone-hi: #d6e9df;
+        --ink: #12382a;
+        --muted: #44665a;
+        --rule: rgb(18 56 42 / 0.16);
+        --accent: #3d9a70;
+        color-scheme: light;
+      }
+      html,
+      body {
+        background: var(--bone);
+      }
       .cv-title.cv-title h1 {
         margin-bottom: 0.2em;
       }
-      :root {
-        --accent: #2d3a78;
-      }
       .cv-figure canvas {
-        touch-action: none;
+        opacity: 0;
+        transition: opacity 1.4s cubic-bezier(0.2, 0.7, 0.1, 1);
       }
-      .cv-figure canvas:focus-visible {
-        outline: 1px solid var(--ink);
-        outline-offset: -8px;
+      .cv-figure canvas[data-cv-shown] {
+        opacity: 1;
+      }
+      [data-cv-still] .cv-figure canvas {
+        display: none;
       }
       .fig {
         position: fixed;
         top: 64px;
         right: var(--gutter);
+        margin: 0;
         color: var(--muted);
         text-align: right;
       }
-      .live-only {
-        visibility: hidden;
-      }
-      [data-cv-live] .live-only {
-        visibility: visible;
-      }
-      .row {
-        display: flex;
-        gap: 8px;
+      .fig em {
+        font: italic 400 15px/1.4 var(--serif);
+        letter-spacing: 0;
+        text-transform: none;
       }
       @media (max-width: 640px) {
         .fig {
@@ -69,37 +148,22 @@
       <nav data-cv-nav aria-label="Days"></nav>
     </header>
 
-    <main data-cv>
+    <main data-cv data-cv-look="wire" data-cv-pal="3">
       <div class="cv-figure">
         <canvas
           data-cv-canvas
-          tabindex="0"
-          aria-label="Seven long threads in black, indigo, red and sepia ink lying across the page. Stir the pointer in loops to wind them into a snarl; drag slowly and straight through it to comb the threads loose, or pull an end. S stirs, C combs."
+          role="img"
+          aria-label="A torus made of thousands of thin rose and white wires, curled into a fluffy tangle on pale pink. It slowly turns, the wires lift off and fly into a knotted ring, then back."
         ></canvas>
       </div>
 
-      <p class="fig mono">Fig. 4<br />Seven threads, four inks</p>
+      <p class="fig mono">Fig. 4<br /><em>Tangled line</em></p>
 
       <section class="cv-title">
         <span class="mono">No. 04</span>
         <h1>Tangle<em>.</em></h1>
-        <p>
-          <em>Stir it in, comb it out.</em> Loop the cursor to wind the threads round each other.
-          Drag slow and straight through the snarl to work it loose.
-        </p>
+        <p><em>Every shape, drawn as one big tangle.</em></p>
       </section>
-
-      <aside class="cv-hud mono live-only" aria-live="polite">
-        <dl>
-          <dt>Crossings</dt>
-          <dd data-cv-crossings>0</dd>
-        </dl>
-        <span data-cv-hint>Stir to tangle</span>
-        <div class="row">
-          <button type="button" class="cv-btn" data-cv-stir>Stir</button>
-          <button type="button" class="cv-btn" data-cv-comb>Comb</button>
-        </div>
-      </aside>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>

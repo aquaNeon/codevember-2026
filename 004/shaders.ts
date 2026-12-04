@@ -1,0 +1,385 @@
+import { WIRE } from "./wire";
+
+// SHADERS
+// one curve texture per shape: positions and lift, then normals; morph runs between two
+
+export const TEX_W = 512;
+export const POINTS = 64;
+const WP = WIRE.points;
+
+const HEAD = /* glsl */ `
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+#define PI 3.14159265
+`;
+
+const CURVE_VS = /* glsl */ `
+uniform mat4 projectionMatrix;
+uniform mat4 viewMatrix;
+uniform sampler2D uA;
+uniform sampler2D uB;
+uniform int uRows;
+uniform float uMorph;
+uniform mat3 uModel;
+uniform vec3 uEye;
+uniform float uTime;
+uniform float uBoil;
+uniform float uShell;
+uniform vec2 uShells;
+in vec3 position;
+
+float hash(float n) {
+  return fract(sin(n * 12.9898) * 43758.5453);
+}
+
+ivec2 at(int idx, int g) {
+  return ivec2(idx % ${TEX_W}, idx / ${TEX_W} + g * uRows);
+}
+
+// POINT
+// both shapes, staggered blend, a swirl while in flight, a little boil
+vec3 point(int c, int i, float k, out vec3 n, out float lift) {
+  int idx = c * ${POINTS} + clamp(i, 0, ${POINTS - 1});
+  vec4 a = texelFetch(uA, at(idx, 0), 0);
+  vec4 b = texelFetch(uB, at(idx, 0), 0);
+  vec3 na = texelFetch(uA, at(idx, 1), 0).xyz;
+  vec3 nb = texelFetch(uB, at(idx, 1), 0).xyz;
+  vec3 p = mix(a.xyz, b.xyz, k);
+  float m = sin(k * PI);
+  float sw = m * (0.9 + hash(float(c) * 3.1) * 0.8);
+  float cs = cos(sw);
+  float sn = sin(sw);
+  p = vec3(cs * p.x + sn * p.z, p.y, -sn * p.x + cs * p.z);
+  p += vec3(p.x, p.y * 0.4, p.z) * m * 0.22;
+  float tick = floor(uTime * 7.0);
+  float s = float(idx) * 0.37 + tick * 17.0;
+  p += (vec3(hash(s), hash(s + 1.3), hash(s + 2.7)) - 0.5) * uBoil;
+  vec3 nm = normalize(mix(na, nb, k) + 1e-4);
+  float hc = hash(float(c) * 5.17);
+  float shell = uShell * mix(uShells.x, uShells.y, k) * hc * hc;
+  p += nm * shell;
+  n = uModel * nm;
+  lift = (mix(a.w, b.w, k) + m * 0.1 + shell) / (uShell * mix(uShells.x, uShells.y, k) + 0.04);
+  return uModel * p;
+}
+
+float morph(int c) {
+  float h = hash(float(c) * 7.31);
+  return smoothstep(0.0, 1.0, clamp((uMorph - h * 0.45) / 0.55, 0.0, 1.0));
+}
+`;
+
+// INK
+// screen-space strips a pixel wide; drawn where the shape is dark, sparse where lit
+export const INK_VS = /* glsl */ `${HEAD}${CURVE_VS}
+uniform vec2 uRes;
+uniform float uWidth;
+uniform vec3 uLight;
+out float vAlpha;
+out float vU;
+
+void main() {
+  int c = int(position.x + 0.5);
+  int i = int(position.y + 0.5);
+  float k = morph(c);
+  vec3 n;
+  vec3 nn;
+  float lift;
+  float l2;
+  vec3 p = point(c, i, k, n, lift);
+  vec3 p0 = point(c, i - 1, k, nn, l2);
+  vec3 p1 = point(c, i + 1, k, nn, l2);
+  mat4 vp = projectionMatrix * viewMatrix;
+  vec4 q = vp * vec4(p, 1.0);
+  vec4 q0 = vp * vec4(p0, 1.0);
+  vec4 q1 = vp * vec4(p1, 1.0);
+  vec2 d = (q1.xy / q1.w - q0.xy / q0.w) * uRes;
+  vec2 side = normalize(vec2(-d.y, d.x) + 1e-6);
+  q.xy += side * position.z * uWidth / uRes * q.w;
+  gl_Position = q;
+
+  // DENSITY
+  // each curve has a threshold; darker surface keeps more of them
+  vec3 V = normalize(uEye - p);
+  float lit = max(dot(n, uLight), 0.0);
+  float dens = 0.05 + 0.95 * pow(1.0 - lit, 2.2);
+  float th = hash(float(c) * 1.97);
+  float show = smoothstep(th - 0.1, th + 0.1, dens);
+  float face = max(smoothstep(-0.15, 0.3, dot(n, V)), smoothstep(0.5, 2.0, lift));
+  float ends = smoothstep(0.0, 3.0, float(i)) * smoothstep(0.0, 3.0, float(${POINTS - 1} - i));
+  vAlpha = show * face * ends;
+  vU = position.z;
+}
+`;
+
+export const INK_FS = /* glsl */ `${HEAD}
+uniform vec3 uInk;
+uniform float uOpacity;
+in float vAlpha;
+in float vU;
+out vec4 outColor;
+void main() {
+  float a = vAlpha * uOpacity * (1.0 - smoothstep(0.55, 1.0, abs(vU)));
+  if (a < 0.003) discard;
+  outColor = vec4(uInk * a, a);
+}
+`;
+
+// WIRE
+// eye-facing strips, round normal per pixel, catmull-rom between nodes
+export const WIRE_VS = /* glsl */ `${HEAD}${CURVE_VS}
+uniform float uRadius;
+uniform float uPx;
+uniform float uSlide;
+uniform vec3 uCols[3];
+uniform vec2 uMix;
+out vec3 vPos;
+out vec3 vSide;
+out vec3 vTan;
+out vec3 vN;
+out float vLift;
+out float vU;
+flat out vec3 vCol;
+
+// SOURCE
+// a node of either shape at a fractional index, already laid at its height
+vec3 nodeAt(int c, float x, int g, out vec3 n, out float w) {
+  float xc = clamp(x, 0.0, ${WP - 1}.0);
+  int i0 = int(floor(xc));
+  int i1 = min(i0 + 1, ${WP - 1});
+  float f = xc - float(i0);
+  int base = c * ${WP};
+  vec4 a0 = g == 0 ? texelFetch(uA, at(base + i0, 0), 0) : texelFetch(uB, at(base + i0, 0), 0);
+  vec4 a1 = g == 0 ? texelFetch(uA, at(base + i1, 0), 0) : texelFetch(uB, at(base + i1, 0), 0);
+  vec3 n0 = g == 0 ? texelFetch(uA, at(base + i0, 1), 0).xyz : texelFetch(uB, at(base + i0, 1), 0).xyz;
+  vec3 n1 = g == 0 ? texelFetch(uA, at(base + i1, 1), 0).xyz : texelFetch(uB, at(base + i1, 1), 0).xyz;
+  vec4 q = mix(a0, a1, f);
+  n = normalize(mix(n0, n1, f) + 1e-4);
+  w = q.w;
+  return q.xyz;
+}
+
+// FLOW
+// a cheap swirling field, no divergence worth worrying about at this scale
+vec3 flow(vec3 v) {
+  return vec3(
+    sin(v.y * 1.7 + cos(v.z * 1.3)),
+    sin(v.z * 1.9 + cos(v.x * 1.1)),
+    sin(v.x * 1.5 + cos(v.y * 1.7))
+  );
+}
+
+// DRIFT
+// a wave runs through the form; wires near each other let go together, glide and land softly
+vec3 drift(int c, int i, out vec3 n, out float lift) {
+  float h1 = hash(float(c) * 7.31);
+  float h2 = hash(float(c) * 3.77);
+  float h3 = hash(float(c) * 9.13);
+  float last = ${WP - 1}.0;
+  float s = float(clamp(i, 0, ${WP - 1})) / last;
+  float wave = texelFetch(uB, at(c * ${WP}, 1), 0).w;
+  // TIMELINE
+  // every wire is at rest at morph 0 and again by morph 1, so the swap is seamless
+  float x = (uMorph * 1.52 - 0.23 - wave * 0.45 - h1 * 0.08 - s * 0.1) / (0.55 + h2 * 0.08);
+  float rel = clamp(x, 0.0, 1.0);
+  float k = rel * rel * rel * (rel * (rel * 6.0 - 15.0) + 10.0);
+  float bridge = uSlide;
+  float u = s + k * (1.0 + bridge);
+  vec3 na;
+  vec3 nb;
+  float wa;
+  float wb;
+  vec3 p;
+  float onB;
+  float w;
+  if (u <= 1.0) {
+    p = nodeAt(c, u * last, 0, n, w);
+    onB = 0.0;
+  } else if (u >= 1.0 + bridge) {
+    p = nodeAt(c, (u - 1.0 - bridge) * last, 1, n, w);
+    onB = 1.0;
+  } else {
+    float q = (u - 1.0) / bridge;
+    vec3 pa = nodeAt(c, last, 0, na, wa);
+    vec3 pb = nodeAt(c, 0.0, 1, nb, wb);
+    float e = q * q * (3.0 - 2.0 * q);
+    p = mix(pa, pb, e) + normalize(na + nb + 1e-4) * sin(q * PI) * (0.05 + 0.12 * length(pb - pa));
+    n = normalize(mix(na, nb, e) + 1e-4);
+    w = 0.3;
+    onB = e;
+  }
+
+  // LOOSEN, SWIRL, SETTLE
+  // ease off the form, ride a broad slow swirl in bands, land almost without a bounce
+  float pre = smoothstep(-0.35, 0.0, x) * (1.0 - smoothstep(0.0, 0.4, x)) * smoothstep(0.0, 0.08, uMorph);
+  float fly = sin(PI * rel);
+  fly *= fly;
+  vec3 f = flow(p * 0.75 + uMorph * 0.9 + h3 * 0.3);
+  p += n * pre * 0.035 + f * (fly * 0.13 + pre * 0.015);
+  float ring = smoothstep(0.6, 0.75, x) * (1.0 - smoothstep(0.85, 1.0, x));
+  p += n * sin((x - 0.6) * 14.0) * ring * 0.006;
+  p *= 1.0 + 0.025 * sin(PI * uMorph);
+
+  float depth = uShell * mix(uShells.x, uShells.y, onB);
+  lift = w / (depth + 0.04) + fly * 0.4;
+  n = uModel * n;
+  return uModel * p;
+}
+
+vec3 travel(int c, int i, out vec3 n, out float lift) {
+  return drift(c, i, n, lift);
+}
+
+void main() {
+  int c = int(position.x + 0.5);
+  float s = position.y;
+  int i1 = int(floor(s));
+  float t = s - float(i1);
+  vec3 n;
+  vec3 nn;
+  float lift;
+  float l2;
+  vec3 p0 = travel(c, i1 - 1, nn, l2);
+  vec3 p1 = travel(c, i1, n, lift);
+  vec3 p2 = travel(c, i1 + 1, nn, l2);
+  vec3 p3 = travel(c, i1 + 2, nn, l2);
+  vec3 ca = 2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3;
+  vec3 cb = -p0 + 3.0 * p1 - 3.0 * p2 + p3;
+  vec3 p = 0.5 * (2.0 * p1 + (p2 - p0) * t + ca * t * t + cb * t * t * t);
+  vec3 tn = normalize((p2 - p0) + 2.0 * ca * t + 3.0 * cb * t * t + 1e-6);
+  n = normalize(mix(n, nn, t));
+  lift = mix(lift, l2, t);
+  vec3 V = normalize(uEye - p);
+  vec3 side = cross(tn, V);
+  float sl = length(side);
+  side = sl > 1e-4 ? side / sl : n;
+  float last = ${WP - 1}.0;
+  float ends = smoothstep(0.0, 0.5, s) * smoothstep(0.0, 0.5, last - s);
+  float r = max(uRadius * (0.75 + 0.5 * fract(float(c) * 0.618)), uPx * length(uEye - p) * 0.6);
+  vec3 w = p + side * r * sqrt(ends) * position.z;
+  float h = hash(float(c) * 2.71);
+  vCol = h < uMix.x ? uCols[0] : h < uMix.y ? uCols[1] : uCols[2];
+  vPos = w;
+  vSide = side;
+  vTan = tn;
+  vN = n;
+  vLift = lift;
+  vU = position.z;
+  gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+}
+`;
+
+export const WIRE_FS = /* glsl */ `${HEAD}
+uniform vec3 uEye;
+uniform vec3 uKey;
+uniform vec3 uRim;
+uniform vec3 uFill;
+uniform vec3 uFloor;
+uniform vec3 uBack;
+uniform float uSoft;
+in vec3 vPos;
+in vec3 vSide;
+in vec3 vTan;
+in vec3 vN;
+in float vLift;
+in float vU;
+flat in vec3 vCol;
+out vec4 outColor;
+
+float box(vec3 d, vec3 at, vec2 size) {
+  float w = dot(d, at);
+  vec3 x = normalize(cross(at, vec3(0.0, 1.0, 0.001)));
+  vec3 y = cross(x, at);
+  vec2 q = smoothstep(size, size * 0.7, abs(vec2(dot(d, x), dot(d, y)) / max(w, 1e-3)));
+  return w > 0.0 ? q.x * q.y : 0.0;
+}
+
+// STUDIO
+// big soft key, a rim strip behind, a low fill card, the floor tone below
+vec3 studio(vec3 d) {
+  return vec3(1.0, 0.98, 0.95) * 3.2 * box(d, uKey, vec2(0.7, 0.5)) +
+    vec3(0.9, 0.95, 1.0) * 2.4 * box(d, uRim, vec2(0.08, 0.9)) +
+    vec3(1.0) * 0.7 * box(d, uFill, vec2(0.55, 0.35)) +
+    uFloor * smoothstep(0.3, -0.4, d.y) + vec3(0.1) * smoothstep(-0.2, 0.8, d.y);
+}
+
+void main() {
+  vec3 T = normalize(vTan);
+  vec3 V = normalize(uEye - vPos);
+  vec3 vp = normalize(V - T * dot(V, T) + 1e-5);
+  vec3 S = normalize(vSide - T * dot(vSide, T) + 1e-5);
+  float u = clamp(vU, -1.0, 1.0);
+  vec3 N = normalize(S * u + vp * sqrt(1.0 - u * u));
+  vec3 ns = normalize(vN);
+
+  // OCCLUSION
+  // depth in the clump, and the clump shading itself away from the key
+  float depth = smoothstep(0.0, 1.0, vLift);
+  float ao = mix(0.03, 1.0, pow(depth, 1.5));
+  float sh = clamp(smoothstep(-0.25, 0.65, dot(ns, uKey)) * 0.9 + depth * 0.15, 0.08, 1.0);
+
+  // COAT
+  // dyed plastic under a clear glossy coat
+  float nv = clamp(dot(N, V), 0.0, 1.0);
+  float key = pow(dot(N, uKey) * 0.5 + 0.5, 1.8) * sh;
+  float fill = (dot(N, uFill) * 0.5 + 0.5) * 0.18;
+  vec3 deep = vCol * vCol * 0.25;
+  vec3 base = mix(deep, vCol, smoothstep(0.0, 1.0, ao * (0.3 + 0.7 * sh)));
+  vec3 col = base * (key * 1.25 + fill * 0.7 + 0.05) * mix(0.25, 1.0, ao);
+  float F = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
+  vec3 R = reflect(-V, N);
+  vec3 H = normalize(uKey + V);
+  float spec = pow(max(dot(N, H), 0.0), 420.0) * 3.2 + pow(max(dot(N, H), 0.0), 60.0) * 0.3;
+  vec3 Hr = normalize(uRim + V);
+  float rim = pow(max(dot(N, Hr), 0.0), 400.0) * 2.0;
+  col += (studio(R) * mix(0.045, 1.0, F) * 0.8 + spec * sh + rim * depth) * mix(0.1, 1.0, ao);
+
+  // SOFT
+  // matte wire in a bright room: lit from all round, sinking to teal deep in the clump
+  if (uSoft > 0.5) {
+    float wrap = dot(N, uKey) * 0.5 + 0.5;
+    float lit = mix(0.55, 1.0, wrap) * mix(0.6, 1.0, sh);
+    vec3 inner = uFloor * 0.6;
+    vec3 body = mix(inner, vCol, smoothstep(0.0, 0.9, pow(depth, 0.7)));
+    col = body * lit * 1.3;
+    col += uBack * pow(1.0 - nv, 2.0) * 0.35 * depth;
+    col += vec3(1.0) * pow(max(dot(N, H), 0.0), 40.0) * 0.12 * sh;
+  }
+
+  col = col / (1.0 + col * 0.3);
+  col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
+  outColor = vec4(col, 1.0);
+}
+`;
+
+// CORE
+// the shape's own skin under the wires, so the clump never reads hollow; fades for the morph
+export const CORE_VS = /* glsl */ `${HEAD}
+uniform mat4 projectionMatrix;
+uniform mat4 viewMatrix;
+uniform mat3 uModel;
+in vec3 position;
+in vec3 normal;
+out vec3 vN;
+
+void main() {
+  vN = uModel * normal;
+  gl_Position = projectionMatrix * viewMatrix * vec4(uModel * position, 1.0);
+}
+`;
+
+export const CORE_FS = /* glsl */ `${HEAD}
+uniform vec3 uKey;
+uniform vec3 uFloor;
+uniform float uFade;
+in vec3 vN;
+out vec4 outColor;
+
+void main() {
+  float wrap = dot(normalize(vN), uKey) * 0.5 + 0.5;
+  vec3 col = uFloor * 0.6 * mix(0.55, 1.0, wrap) * 1.3;
+  col = col / (1.0 + col * 0.3);
+  outColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)) * uFade, uFade);
+}
+`;

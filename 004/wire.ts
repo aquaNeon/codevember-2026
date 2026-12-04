@@ -6,5 +6,4 @@ export const WIRE = {
   points: 24,
   radius: 0.0034,
   seed: 4,
-  order: [3, 1], // change which shapes alternate here
 };

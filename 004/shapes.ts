@@ -7,8 +7,6 @@ export type Shape = {
   shell: number;
 };
 
-export type Wave = (x: number, y: number, z: number) => number;
-
 export const SHAPES: Shape[] = [
   { name: "Sphere", sdf: (x, y, z) => len3(x, y, z) - 0.95, shell: 1 },
   { name: "Knot", sdf: knot, shell: 0.3 },
@@ -54,49 +52,16 @@ function pebbles(x: number, y: number, z: number) {
   return smin(a, b, 0.28);
 }
 
-// WAVES
-// when each wire moves follows the pair: along the knot, out from tube, axis or neck
+// PLACEMENT
+// torus tipped toward the eye so the hole reads; pebbles' two centres
 export const TORUS_TILT = 1.05;
 const NECK = [-0.38, -0.22, 0, 0.42, 0.3, -0.1];
-
-export function wave(from: number, to: number): Wave {
-  const name = SHAPES[to].name;
-  const was = SHAPES[from].name;
-  if (name === "Knot")
-    return (x, y, z) => {
-      knot(x, y, z);
-      return knotHint / KNOT_N;
-    };
-  if (was === "Knot") return (x, y, z) => Math.min(1, (knot(x, y, z) + KNOT_R) / 1.1);
-  if (name === "Torus")
-    return (x, y, z) => {
-      const z2 = y * Math.sin(TORUS_TILT) + z * Math.cos(TORUS_TILT);
-      return Math.min(1, Math.sqrt(x * x + z2 * z2) / 1.05);
-    };
-  if (was === "Torus")
-    return (x, y, z) => {
-      const z2 = y * Math.sin(TORUS_TILT) + z * Math.cos(TORUS_TILT);
-      return Math.abs(Math.sin(Math.atan2(z2, x)));
-    };
-  if (was === "Pebbles")
-    return (x, y, z) => {
-      const ax = NECK[3] - NECK[0];
-      const ay = NECK[4] - NECK[1];
-      const az = NECK[5] - NECK[2];
-      const l = len3(ax, ay, az);
-      const mx = (NECK[0] + NECK[3]) / 2;
-      const my = (NECK[1] + NECK[4]) / 2;
-      const mz = (NECK[2] + NECK[5]) / 2;
-      return Math.min(1, Math.abs(((x - mx) * ax + (y - my) * ay + (z - mz) * az) / l) / 0.95);
-    };
-  return (_x, y) => Math.min(1, Math.max(0, (1 - y) / 2));
-}
 
 // KNOT
 // a trefoil tube; the nearest segment is searched near the last hit
 const KNOT_N = 240;
 export const KNOT_R = 0.15; // change knot tube thickness here
-const KNOT_S = 0.34;
+export const KNOT_S = 0.34;
 const knotPts = new Float64Array(KNOT_N * 3);
 const kp = { x: 0, y: 0, z: 0 };
 for (let i = 0; i < KNOT_N; i++) {
@@ -154,6 +119,16 @@ export function trefoil<T extends { x: number; y: number; z: number }>(t: number
   out.z = Math.sin(3 * a) * KNOT_S;
   return out;
 }
+
+// RING
+// the torus laid flat, axis z: the tie lays its wires here, then bends the loop
+export const RING_R = 0.72;
+export const RING_T = 0.3;
+export const RING: Shape = {
+  name: "Ring",
+  sdf: (x, y, z) => len3(Math.sqrt(x * x + y * y) - RING_R, z) - RING_T,
+  shell: 0.6,
+};
 
 // PRIMITIVES
 function smin(a: number, b: number, k: number) {

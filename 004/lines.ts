@@ -1,8 +1,6 @@
 import {
   BufferAttribute,
   BufferGeometry,
-  CatmullRomCurve3,
-  type Material,
   CustomBlending,
   DataTexture,
   DoubleSide,
@@ -17,18 +15,16 @@ import {
   RawShaderMaterial,
   RGBAFormat,
   Scene,
-  SphereGeometry,
-  TorusGeometry,
-  TubeGeometry,
   Vector2,
   Vector3,
   WebGLRenderer,
   type IUniform,
 } from "three";
 import { CORE_FS, CORE_VS, INK_FS, INK_VS, POINTS, TEX_W, WIRE_FS, WIRE_VS } from "./shaders";
-import { forget, KNOT_R, SHAPES, TORUS_TILT, trefoil, wave } from "./shapes";
-import { Layout, pick } from "./layout";
-import { surface, walk } from "./walk";
+import { RING, SHAPES } from "./shapes";
+import { KNOT_RING, knotAlong, pair, ringAlong } from "./tie";
+import { Layout } from "./layout";
+import { walk } from "./walk";
 import { WIRE } from "./wire";
 
 const MAX_DPR = 2;
@@ -36,14 +32,14 @@ const MAX_DT_S = 1 / 20;
 const HOLD_S = 4; // change how long a shape stays here
 const MORPH_S = 4.4;
 const GEN_PER_FRAME = 10;
-const FILL_PER_FRAME = 160;
-const LAY_PER_FRAME = 16; // change how many wires are laid a frame here
 const PARALLAX_RAD = 0.1; // change pointer parallax here
 const PARALLAX_TAU_S = 0.9;
 const SWAY_S = 16;
 
-const CORE_OUT = [0.02, 0.2]; // change when the core fades out, share of the morph
-const CORE_IN = [0.72, 0.98];
+const KNOT_PER_FRAME = 48; // change how many knot wires are laid a frame here
+const ALONG_PER_FRAME = 1024;
+const CORE_ALONG = 240;
+const CORE_ROUND = 20;
 
 export type Look = "ink" | "wire";
 
@@ -64,7 +60,6 @@ const LOOKS = {
     liteSub: 3,
     shell: 0.4, // change fluff depth here
     boil: 0,
-    slide: 0.22,
   },
 };
 
@@ -211,7 +206,6 @@ export class Lines {
   private curves: number;
   private u: U;
   private trash: { dispose: () => void }[] = [];
-  private cores: (U | null)[] = SHAPES.map(() => null);
   private cleanups: (() => void)[] = [];
   private model = new Matrix3();
   private eye = new Vector3();
@@ -223,13 +217,11 @@ export class Lines {
   // shape on show, the next one drawn a few curves a frame
   private shape: number;
   private wired: boolean;
-  private laid: (Float32Array | null)[] = SHAPES.map(() => null);
-  private laying: Layout | null = null;
-  private pos: Float32Array;
-  private queued: Float32Array;
-  private taken: Uint8Array;
   private nodes: number;
   private order: number[];
+  private knot: Layout | null = null;
+  private qk: Float32Array | null = null;
+  private along = 0;
   private next: number;
   private made = 0;
   private cycle = 0;
@@ -273,9 +265,6 @@ export class Lines {
       : Math.round((opts.lite ? LOOKS.ink.lite : LOOKS.ink.curves) / 8) * 8;
     this.curves = C;
     this.nodes = this.wired ? WIRE.points : POINTS;
-    this.pos = new Float32Array(this.wired ? C * this.nodes * 3 : 0);
-    this.queued = new Float32Array(this.pos.length);
-    this.taken = new Uint8Array(this.wired ? C : 0);
     const rows = Math.ceil((C * this.nodes) / TEX_W);
     const tex = () => {
       const t = new DataTexture(
@@ -291,7 +280,7 @@ export class Lines {
     };
     this.texA = tex();
     this.texB = tex();
-    this.order = opts.look === "wire" ? WIRE.order : SHAPES.map((_, i) => i);
+    this.order = this.wired ? [0, 1] : SHAPES.map((_, i) => i);
     this.shape = this.order[Math.abs(opts.shape) % this.order.length];
     this.next = this.step(this.shape);
     if (!this.wired) {
@@ -341,7 +330,8 @@ export class Lines {
       uFloor: { value: v3(pal.floor) },
       uBack: { value: v3(pal.backLin) },
       uSoft: { value: pal.soft },
-      uSlide: { value: LOOKS.wire.slide },
+      uFrom: { value: this.shape },
+      uDepth: { value: LOOKS.wire.shell * RING.shell + 0.04 },
     };
 
     // STRIPS
@@ -400,23 +390,28 @@ export class Lines {
     this.cleanups.push(() => canvas.removeEventListener("webglcontextlost", onLost));
 
     if (this.wired) {
-      const first = this.lay(this.shape);
-      first.grow(C);
-      this.laid[this.shape] = first.out;
-      this.laying = null;
-      this.pos.set(first.out);
+      const ring = new Layout(RING, C, this.nodes, LOOKS.wire.shell * RING.shell, this.seed * 31);
+      ring.grow(C);
+      ringAlong(ring.out, this.texA.image.data as Float32Array, C, this.nodes);
+      this.knot = new Layout(
+        KNOT_RING,
+        C,
+        this.nodes,
+        LOOKS.wire.shell * KNOT_RING.shell,
+        this.seed * 31 + 1,
+      );
+      if (this.shape === 1) {
+        this.knot.grow(C);
+        while (this.knot) this.knotted();
+      }
+      this.made = C;
     }
     r.compileAsync(this.scene, this.camera)
       .then(() => {
         if (this.dead) return;
         if (this.wired) {
-          this.fill(this.texA, this.pos, this.shape, -1, 0, C);
           this.texA.needsUpdate = true;
-          if (this.reduced) {
-            this.texB.image.data?.set(this.texA.image.data as Float32Array);
-            this.texB.needsUpdate = true;
-            this.made = C;
-          }
+          this.texB.needsUpdate = true;
         }
         this.compiled = true;
         this.wake();
@@ -424,90 +419,48 @@ export class Lines {
       .catch(() => this.onLost());
   }
 
-  // LAY
-  // a fresh layout of shape k, laid a few wires a frame
-  private lay(k: number) {
-    const shape = SHAPES[k];
-    this.laying = new Layout(
-      shape,
-      this.curves,
-      this.nodes,
-      LOOKS.wire.shell * shape.shell,
-      this.seed * 31 + k,
-    );
-    return this.laying;
-  }
-
-  // FILL
-  // controls into a texture: height and normal from the shape, morph timing at the start
-  private fill(t: DataTexture, src: Float32Array, k: number, from: number, c0: number, c1: number) {
-    const data = t.image.data as Float32Array;
-    const P = this.nodes;
-    const nOff = ((t.image.height / 2) | 0) * TEX_W * 4;
-    const shape = SHAPES[k];
-    const timing = from < 0 ? null : wave(from, k);
-    for (let c = c0; c < c1; c++) {
-      forget();
-      for (let i = 0; i < P; i++) {
-        const q = (c * P + i) * 3;
-        const o = (c * P + i) * 4;
-        surface(shape, src[q], src[q + 1], src[q + 2], data, nOff + o);
-        data[o + 3] = data[nOff + o + 3];
-        data[o] = src[q];
-        data[o + 1] = src[q + 1];
-        data[o + 2] = src[q + 2];
-        data[nOff + o + 3] = i === 0 && timing ? timing(src[q], src[q + 1], src[q + 2]) : 0;
-      }
-    }
-  }
-
   // CORE
-  // a solid skin per wired shape, drawn after the wires so it hides the far side
+  // a grid in tube coordinates; the shader bends it with the wires
   private core() {
-    const skins: Record<string, () => BufferGeometry> = {
-      Sphere: () => new SphereGeometry(0.94, 64, 32),
-      Torus: () => new TorusGeometry(0.72, 0.29, 32, 96).rotateX(-Math.PI / 2).rotateX(-TORUS_TILT),
-      Knot: () => new TubeGeometry(knotLine(), 240, KNOT_R * 0.95, 20, true),
-    };
-    for (const k of new Set(this.order)) {
-      const make = skins[SHAPES[k].name];
-      if (!make) continue;
-      const u: U = {
-        uModel: this.u.uModel,
-        uKey: this.u.uKey,
-        uFloor: this.u.uFloor,
-        uFade: { value: k === this.shape ? 1 : 0 },
-      };
-      const mat: Material = this.keep(
-        new RawShaderMaterial({
-          glslVersion: GLSL3,
-          vertexShader: CORE_VS,
-          fragmentShader: CORE_FS,
-          uniforms: u,
-          transparent: true,
-          depthWrite: false,
-          blending: CustomBlending,
-          blendSrc: OneFactor,
-          blendDst: OneMinusSrcAlphaFactor,
-        }),
-      );
-      const m = new Mesh(this.keep(make()), mat);
-      m.frustumCulled = false;
-      m.renderOrder = 1;
-      this.scene.add(m);
-      this.cores[k] = u;
-    }
-  }
-
-  // FADE
-  // the core leaves as the wires lift and returns as they land
-  private fade(k: number) {
-    const out = 1 - smooth(CORE_OUT[0], CORE_OUT[1], k);
-    const back = smooth(CORE_IN[0], CORE_IN[1], k);
-    for (let i = 0; i < this.cores.length; i++) {
-      const u = this.cores[i];
-      if (u) u.uFade.value = i === this.shape ? out : i === this.next ? back : 0;
-    }
+    const A = CORE_ALONG;
+    const R = CORE_ROUND;
+    const pos = new Float32Array((A + 1) * (R + 1) * 3);
+    const index = new Uint32Array(A * R * 6);
+    for (let a = 0; a <= A; a++)
+      for (let r = 0; r <= R; r++) {
+        const o = (a * (R + 1) + r) * 3;
+        pos[o] = a / A;
+        pos[o + 1] = (r / R) * Math.PI * 2;
+      }
+    let e = 0;
+    for (let a = 0; a < A; a++)
+      for (let r = 0; r < R; r++) {
+        const v = a * (R + 1) + r;
+        index.set([v, v + R + 1, v + 1, v + 1, v + R + 1, v + R + 2], e);
+        e += 6;
+      }
+    const geo = this.keep(new BufferGeometry());
+    geo.setAttribute("position", new BufferAttribute(pos, 3));
+    geo.setIndex(new BufferAttribute(index, 1));
+    const mat = this.keep(
+      new RawShaderMaterial({
+        glslVersion: GLSL3,
+        vertexShader: CORE_VS,
+        fragmentShader: CORE_FS,
+        side: DoubleSide,
+        uniforms: {
+          uModel: this.u.uModel,
+          uKey: this.u.uKey,
+          uFloor: this.u.uFloor,
+          uMorph: this.u.uMorph,
+          uFrom: this.u.uFrom,
+          uDepth: this.u.uDepth,
+        },
+      }),
+    );
+    const m = new Mesh(geo, mat);
+    m.frustumCulled = false;
+    this.scene.add(m);
   }
 
   private step(k: number) {
@@ -557,25 +510,10 @@ export class Lines {
   private advance(dt: number) {
     const C = this.curves;
     if (this.wired) {
-      const ready = this.laid[this.next];
-      if (!ready) {
-        const l = this.laying ?? this.lay(this.next);
-        if (l.grow(LAY_PER_FRAME)) {
-          this.laid[this.next] = l.out;
-          this.laying = null;
-        }
-      } else if (this.made < C) {
-        // MATCH
-        // each wire picks up the free one starting nearest where it ends now
-        const to = Math.min(C, this.made + FILL_PER_FRAME);
-        if (this.made === 0) this.taken.fill(0);
-        for (let c = this.made; c < to; c++)
-          pick(this.pos, ready, this.queued, this.taken, c, C, this.nodes);
-        this.fill(this.texB, this.queued, this.next, this.shape, this.made, to);
-        this.made = to;
-        if (to === C) this.texB.needsUpdate = true;
-      }
-    } else if (this.made < C) {
+      this.tie(dt);
+      return;
+    }
+    if (this.made < C) {
       const to = Math.min(C, this.made + GEN_PER_FRAME);
       walk(
         SHAPES[this.next],
@@ -598,20 +536,55 @@ export class Lines {
       this.texB = a;
       this.u.uA.value = this.texA;
       this.u.uB.value = this.texB;
-      const p = this.pos;
-      this.pos = this.queued;
-      this.queued = p;
       this.shape = this.next;
       this.next = this.step(this.next);
       (this.u.uShells.value as Vector2).set(SHAPES[this.shape].shell, SHAPES[this.next].shell);
       this.made = 0;
       this.cycle -= HOLD_S + MORPH_S;
       this.u.uMorph.value = 0;
-      this.fade(0);
       return;
     }
     this.u.uMorph.value = k;
-    this.fade(k);
+  }
+
+  // TIE
+  // hold, then the loop ties or unties itself; the wires never leave it
+  private tie(dt: number) {
+    if (this.knot && this.knot.grow(KNOT_PER_FRAME)) this.knotted();
+    this.cycle += dt;
+    if (this.knot) this.cycle = Math.min(this.cycle, HOLD_S);
+    const k = Math.max(0, this.cycle - HOLD_S) / MORPH_S;
+    if (k >= 1) {
+      this.shape = 1 - this.shape;
+      this.u.uFrom.value = this.shape;
+      this.cycle -= HOLD_S + MORPH_S;
+      this.u.uMorph.value = 0;
+      return;
+    }
+    this.u.uMorph.value = k;
+  }
+
+  // KNOTTED
+  // once laid: into tube coordinates a slice a frame, then each wire paired to its ring wire
+  private knotted() {
+    const knot = this.knot;
+    if (!knot) return;
+    const C = this.curves;
+    this.qk ??= new Float32Array(C * this.nodes * 4);
+    const to = Math.min(C, this.along + ALONG_PER_FRAME);
+    knotAlong(knot.out, this.qk, this.nodes, this.along, to);
+    this.along = to;
+    if (to < C) return;
+    pair(
+      this.texA.image.data as Float32Array,
+      this.qk,
+      this.texB.image.data as Float32Array,
+      C,
+      this.nodes,
+    );
+    this.texB.needsUpdate = true;
+    this.knot = null;
+    this.qk = null;
   }
 
   // LOOP
@@ -712,15 +685,4 @@ export class Lines {
     this.renderer.dispose();
     this.renderer.forceContextLoss();
   }
-}
-
-function smooth(a: number, b: number, x: number) {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-}
-
-function knotLine() {
-  const pts: Vector3[] = [];
-  for (let i = 0; i < 120; i++) pts.push(trefoil(i / 120, new Vector3()));
-  return new CatmullRomCurve3(pts, true);
 }

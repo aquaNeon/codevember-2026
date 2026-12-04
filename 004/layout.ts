@@ -359,51 +359,6 @@ export class Layout {
   }
 }
 
-// PICK
-// wire c takes the free wire of b that starts or ends nearest its own end, flipped to suit
-export function pick(
-  prev: Float32Array,
-  b: Float32Array,
-  out: Float32Array,
-  taken: Uint8Array,
-  c: number,
-  curves: number,
-  nodes: number,
-) {
-  const N3 = nodes * 3;
-  const e = c * N3 + N3 - 3;
-  const ex = prev[e];
-  const ey = prev[e + 1];
-  const ez = prev[e + 2];
-  let best = 0;
-  let bestD = Infinity;
-  let flip = false;
-  for (let w = 0; w < curves; w++) {
-    if (taken[w]) continue;
-    const s = w * N3;
-    const t = s + N3 - 3;
-    const ds = (b[s] - ex) ** 2 + (b[s + 1] - ey) ** 2 + (b[s + 2] - ez) ** 2;
-    const dt = (b[t] - ex) ** 2 + (b[t + 1] - ey) ** 2 + (b[t + 2] - ez) ** 2;
-    if (ds < bestD) {
-      bestD = ds;
-      best = w;
-      flip = false;
-    }
-    if (dt < bestD) {
-      bestD = dt;
-      best = w;
-      flip = true;
-    }
-  }
-  taken[best] = 1;
-  for (let i = 0; i < nodes; i++) {
-    const from = best * N3 + (flip ? nodes - 1 - i : i) * 3;
-    out[c * N3 + i * 3] = b[from];
-    out[c * N3 + i * 3 + 1] = b[from + 1];
-    out[c * N3 + i * 3 + 2] = b[from + 2];
-  }
-}
-
 function dist(a: Float64Array, i: number, j: number) {
   const x = a[i * 3] - a[j * 3];
   const y = a[i * 3 + 1] - a[j * 3 + 1];

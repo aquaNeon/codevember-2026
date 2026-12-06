@@ -249,15 +249,17 @@ vec3 lit(Mat m, vec3 n, vec3 nMetal, vec3 across, vec3 v, vec3 wp, float ao, flo
   // STEEL
   // reflections smeared across the brushing, panels at a finite distance
   vec3 e = vec3(0.0);
-  float spread = 0.02 + 0.15 * m.rough;
+  float spread = 0.01 + 0.06 * m.rough; // change brushed smear here
+  float rr = m.rough * mix(0.45, 1.0, smoothstep(0.25, 0.5, m.rough)); // change reflection blur here
+  vec3 tint = m.tint * vec3(0.86, 0.87, 0.9);
   for (int i = -2; i <= 2; i++) {
     vec3 k = normalize(nMetal + across * (float(i) * spread));
     float w = i == 0 ? 0.3 : abs(i) == 1 ? 0.22 : 0.13;
-    e += w * studio(normalize(reflect(-v, k) + wp * 0.2), m.rough, mix(0.2, 1.0, sh));
+    e += w * studio(normalize(reflect(-v, k) + wp * 0.2), rr, mix(0.2, 1.0, sh));
   }
   float nv = max(dot(nMetal, v), 0.0);
   float fr = pow(1.0 - nv, 5.0) * (1.0 - 0.5 * m.rough);
-  vec3 spec = e * mix(m.tint, vec3(1.0), fr) * ao * mix(ao, 1.0, 0.4);
+  vec3 spec = e * mix(tint, vec3(1.0), fr) * ao * mix(ao, 1.0, 0.4);
   spec += m.tint * KEY_COL * ggx(max(dot(nMetal, h), 0.0), 0.42) * 0.13 * max(dot(nMetal, KEY), 0.0) * sh;
   spec += m.tint * ambient(nMetal) * 0.1 * ao;
   return mix(col, spec, m.metal);

@@ -111,11 +111,11 @@ Skin skin(Life o, vec4 f, vec4 g, vec4 b, vec2 q, vec3 c, float h0, float steep)
   tint = mix(tint, bands * (0.85 + 0.3 * line), smoothstep(0.02, 0.3, heat) * 0.8);
   float film = clamp(ox.stain + streak * 0.9, 0.0, 1.0);
   float dull = (1.0 - exp(-uAge / 12.0)) * (0.75 + 0.25 * g.g);
-  tint = mix(tint, tint * vec3(0.48, 0.458, 0.43) * (0.65 + 0.75 * gTh), dull);
+  tint = mix(tint, tint * vec3(0.4, 0.38, 0.355) * (0.65 + 0.75 * gTh), dull);
   tint = mix(tint, tint * vec3(0.80, 0.46, 0.22), film);
   Skin s;
   s.m.tint = mix(tint, mix(vec3(0.30, 0.29, 0.28), vec3(0.62, 0.61, 0.6), o.scar), o.wound);
-  s.m.rough = 0.12 + 0.2 * line + 0.2 * k.r + 0.14 * k.a + 0.16 * k.b + 0.2 * film + 0.16 * dull + 0.2 * o.wound;
+  s.m.rough = 0.12 + 0.2 * line + 0.2 * k.r + 0.14 * k.a + 0.16 * k.b + 0.2 * film + 0.55 * dull + 0.2 * o.wound; // change how dull old steel gets here
   s.m.metal = (1.0 - cover) * (1.0 - salt * 0.7) * (1.0 - 0.35 * film * (0.4 + 0.6 * g0)) * (1.0 - 0.62 * runs);
   s.m.metal *= 1.0 - 0.9 * paint;
   s.m.alb = mix(mix(wash * 0.62, vec3(0.018, 0.019, 0.021), paint), col, cover);

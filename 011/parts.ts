@@ -196,7 +196,7 @@ void main() {
   float film = 1.0 - exp(-o.a * 0.8);
   steel *= mix(1.0, 0.5, 1.0 - exp(-uAge / 12.0));
   s.m.tint = mix(steel, steel * vec3(0.8, 0.5, 0.28), film);
-  s.m.rough = 0.14 + 0.16 * line + 0.1 * worn + 0.2 * film + 0.12 * (1.0 - exp(-uAge / 12.0));
+  s.m.rough = 0.14 + 0.16 * line + 0.1 * worn + 0.2 * film + 0.28 * (1.0 - exp(-uAge / 12.0));
   vec2 gm = grad * 0.6;
   vec2 pm = vec2(dot(gm, vOut), dot(gm, vec2(-vOut.y, vOut.x)));
   vec3 nm = normalize(n - down * (pm.x + (line - 0.5) * 0.05) - tan3 * pm.y - U * mk.x - V * mk.y);

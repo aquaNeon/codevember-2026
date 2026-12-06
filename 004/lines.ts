@@ -36,6 +36,10 @@ const PARALLAX_RAD = 0.1; // change pointer parallax here
 const PARALLAX_TAU_S = 0.9;
 const SWAY_S = 16;
 
+// TIE TIMING
+// rest on ring, then knot; with both ties the cycle is one sway, so it loops seamlessly
+const TIE_HOLD_S = [4.8, 2.4]; // change ring and knot rest here, keep the sum at SWAY_S minus two morphs
+
 const KNOT_PER_FRAME = 48; // change how many knot wires are laid a frame here
 const ALONG_PER_FRAME = 1024;
 const CORE_ALONG = 240;
@@ -552,12 +556,13 @@ export class Lines {
   private tie(dt: number) {
     if (this.knot && this.knot.grow(KNOT_PER_FRAME)) this.knotted();
     this.cycle += dt;
-    if (this.knot) this.cycle = Math.min(this.cycle, HOLD_S);
-    const k = Math.max(0, this.cycle - HOLD_S) / MORPH_S;
+    const hold = TIE_HOLD_S[this.shape];
+    if (this.knot) this.cycle = Math.min(this.cycle, hold);
+    const k = Math.max(0, this.cycle - hold) / MORPH_S;
     if (k >= 1) {
       this.shape = 1 - this.shape;
       this.u.uFrom.value = this.shape;
-      this.cycle -= HOLD_S + MORPH_S;
+      this.cycle -= hold + MORPH_S;
       this.u.uMorph.value = 0;
       return;
     }
@@ -625,7 +630,7 @@ export class Lines {
   private turn() {
     const t = this.time;
     const y = 0.55 * Math.sin((t / SWAY_S) * Math.PI * 2) + this.aim.x * PARALLAX_RAD;
-    const x = 0.08 * Math.sin((t / SWAY_S) * Math.PI * 1.3) + this.aim.y * PARALLAX_RAD * 0.5;
+    const x = 0.08 * Math.sin((t / SWAY_S) * Math.PI * 2) + this.aim.y * PARALLAX_RAD * 0.5;
     const cy = Math.cos(y);
     const sy = Math.sin(y);
     const cx = Math.cos(x);

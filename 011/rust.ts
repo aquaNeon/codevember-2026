@@ -219,7 +219,6 @@ export class Rust {
   private compiled = false;
   private dirty = true;
   private shape = true;
-  private stale = 63;
   private reduced: boolean;
   private w = 1;
   private h = 1;
@@ -834,7 +833,7 @@ export class Rust {
       this.drawn = true;
       this.onShown();
     }
-    if (moving || this.stale || this.ext) this.wake();
+    if (moving || this.ext) this.wake();
     else this.last = 0;
   };
 
@@ -953,26 +952,11 @@ export class Rust {
   }
 
   // AGING
-  // faces in view redraw at once, hidden ones one per frame
+  // all six faces redraw together: a hidden one left behind shows at its neighbors' edges
   private evolve() {
-    if (this.shape) {
-      this.stale = 63;
-      this.shape = false;
-    }
-    if (!this.stale) return;
-    let last = -1;
-    let spare = 1;
-    let todo = 0;
-    for (let f = 0; f < 6; f++) {
-      if (!(this.stale & (1 << f))) continue;
-      const seen = this.faceMesh[f].visible || !this.drawn;
-      if (!seen && spare-- <= 0) continue;
-      todo |= 1 << f;
-      last = f;
-    }
-    for (let f = 0; f < 6; f++)
-      if (todo & (1 << f)) this.pass(this.stateMat, this.state, f, f === last);
-    this.stale &= ~todo;
+    if (!this.shape) return;
+    this.shape = false;
+    for (let f = 0; f < 6; f++) this.pass(this.stateMat, this.state, f, f === 5);
   }
 
   private draw() {
@@ -982,12 +966,13 @@ export class Rust {
     for (let f = 0; f < 6; f++) {
       const near = this.eye.dot(FN[f]);
       const lit = this.key.dot(FN[f]) > -0.05;
-      this.faceMesh[f].visible = near > 0.8;
+      this.faceMesh[f].visible = true;
       for (const m of this.layers[f])
         m.visible = near > 0.8 && (this.u.uAge.value as number) > HOLE_Y;
       this.chipMesh[f].visible = true;
-      this.faceCast[f].visible = lit;
-      this.chipCast[f].visible = lit;
+      const cast = lit || near > 0.8;
+      this.faceCast[f].visible = cast;
+      this.chipCast[f].visible = cast;
     }
     this.evolve();
     r.setRenderTarget(this.shadow);

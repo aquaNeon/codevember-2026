@@ -1,7 +1,6 @@
-export const FULL_VS = `#version 300 es
+export const FULL_VS = `in vec3 position;
 void main() {
-  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
-  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+  gl_Position = vec4(position.xy, 0.0, 1.0);
 }`;
 
 export const BUBBLES = 6;
@@ -10,8 +9,7 @@ export const SPLASH = 17;
 // plate domain divided back to sphere units
 export const MAT_SCALE = [1.65, 3.7, 1.65] as const;
 
-export const MAGMA_FS = `#version 300 es
-precision highp float;
+export const MAGMA_FS = `precision highp float;
 
 uniform vec2  uRes;
 uniform vec3  uView;

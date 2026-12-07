@@ -1,8 +1,14 @@
-export type Pass = {
-  prog: WebGLProgram;
-  u: Record<string, WebGLUniformLocation | null>;
-  shaders: WebGLShader[];
-};
+import {
+  BufferAttribute,
+  BufferGeometry,
+  CustomBlending,
+  GLSL3,
+  NoBlending,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
+  RawShaderMaterial,
+} from "three";
+import { FULL_VS } from "./shaders";
 
 export type Opts = {
   reducedMotion: boolean;
@@ -10,49 +16,34 @@ export type Opts = {
   at: number;
 };
 
-// COMPILE
-// non-blocking: nothing here waits on the driver
-export function pass(gl: WebGL2RenderingContext, vs: string, fs: string): Pass {
-  const prog = gl.createProgram();
-  if (!prog) throw new Error("no program");
-  const shaders: WebGLShader[] = [];
-  for (const [type, src] of [
-    [gl.VERTEX_SHADER, vs],
-    [gl.FRAGMENT_SHADER, fs],
-  ] as const) {
-    const sh = gl.createShader(type);
-    if (!sh) throw new Error("no shader");
-    gl.shaderSource(sh, src);
-    gl.compileShader(sh);
-    gl.attachShader(prog, sh);
-    shaders.push(sh);
-  }
-  gl.linkProgram(prog);
-  return { prog, u: {}, shaders };
+// TRIANGLE
+// one oversized triangle covers the screen
+export function tri() {
+  const g = new BufferGeometry();
+  g.setAttribute(
+    "position",
+    new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3),
+  );
+  return g;
 }
 
-// LINK
-// COMPLETION_STATUS_KHR, polled so linking never blocks
-export const busy = (gl: WebGL2RenderingContext, p: Pass) =>
-  !gl.getProgramParameter(p.prog, 0x91b1);
-
-export function finish(gl: WebGL2RenderingContext, p: Pass) {
-  if (!gl.getProgramParameter(p.prog, gl.LINK_STATUS)) {
-    const log = p.shaders.map((sh) => gl.getShaderInfoLog(sh)).join("\n");
-    throw new Error((gl.getProgramInfoLog(p.prog) ?? "link") + log);
-  }
-  for (const sh of p.shaders) gl.deleteShader(sh);
-  p.shaders.length = 0;
-  const n = gl.getProgramParameter(p.prog, gl.ACTIVE_UNIFORMS) as number;
-  for (let i = 0; i < n; i++) {
-    const info = gl.getActiveUniform(p.prog, i);
-    if (!info) continue;
-    const name = info.name.replace(/\[0\]$/, "");
-    p.u[name] = gl.getUniformLocation(p.prog, name);
-  }
+// PASS
+// premultiplied blend for layers drawn over the frame
+export function flat(fs: string, uniforms: RawShaderMaterial["uniforms"], blend = false) {
+  return new RawShaderMaterial({
+    glslVersion: GLSL3,
+    vertexShader: FULL_VS,
+    fragmentShader: fs,
+    uniforms,
+    depthTest: false,
+    depthWrite: false,
+    blending: blend ? CustomBlending : NoBlending,
+    blendSrc: OneFactor,
+    blendDst: OneMinusSrcAlphaFactor,
+  });
 }
 
-export function software(gl: WebGL2RenderingContext) {
+export function software(gl: WebGLRenderingContext | WebGL2RenderingContext) {
   const info = gl.getExtension("WEBGL_debug_renderer_info");
   const name = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : "";
   return /swiftshader|llvmpipe|software|basic render/i.test(name);

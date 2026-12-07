@@ -74,6 +74,7 @@ float morph(int c) {
 // TIE
 // wires in tube coordinates; the loop bends from ring to trefoil in a wave round it
 const TIE = /* glsl */ `
+const float TUCK = 2.5; // change how many nodes a wire takes to dive under at its ends here
 uniform float uFrom;
 uniform float uDepth;
 
@@ -210,6 +211,10 @@ vec3 travel(int c, int i, out vec3 n, out float lift) {
   vec3 qb = nodeAt(c, x, 1, n, w);
   float k = tieAt(qa.x, uMorph);
   vec3 q = mix(qa, qb, k);
+  // TUCK
+  // both ends dive under the core, so no wire ends in mid-air
+  float tuck = smoothstep(0.0, TUCK, x) * smoothstep(0.0, TUCK, ${WP - 1}.0 - x);
+  q.z = mix(-0.04, q.z, tuck);
   float swell = sin(PI * (uFrom > 0.5 ? 1.0 - k : k));
   vec3 p = tube(q, k, swell, n);
   lift = q.z / uDepth + swell * 0.3;

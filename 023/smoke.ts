@@ -76,6 +76,7 @@ uniform float uTime;
 const float LIFT = 1.0; // change rise speed here
 const float ROUGH = 5.0; // change turbulence here
 const float CONFINE = 0.3; // change curl strength here
+const float FACING = 0.5;
 void main() {
   vec2 uv = gl_FragCoord.xy * VPX;
   vec2 p = ORG + uv * DIM;
@@ -100,7 +101,8 @@ void main() {
     vec4 b = uBurst[i];
     if (b.w <= 0.0) continue;
     vec2 l = p - b.xy;
-    float k = exp(-dot(l, l) / 0.04) * exp(-b.w * 5.0);
+    float face = mix(1.0, FACING, smoothstep(0.45, 0.95, b.z));
+    float k = exp(-dot(l, l) / (0.04 * face * face)) * exp(-b.w * 5.0) * face;
     float turn = 1.6 * (vn(vec3(float(i) * 5.3, b.w * 9.0, uTime * 0.2)) - 0.5);
     vec2 up = b.xy + vec2(0.0, 0.12);
     up = vec2(up.x * cos(turn) - up.y * sin(turn), up.x * sin(turn) + up.y * cos(turn));
@@ -154,6 +156,7 @@ uniform vec2 uPx;
 uniform vec4 uBurst[${BUBBLES}];
 const float LIMB = 0.2;
 const float PUFF = 34.0; // change burst smoke here
+const float FACING = 0.5; // change how much a burst facing the eye shrinks here
 void main() {
   vec2 uv = gl_FragCoord.xy * uPx;
   vec2 p = ORG + uv * DIM;
@@ -165,13 +168,15 @@ void main() {
     if (b.w <= 0.0) continue;
     vec2 l = p - b.xy;
     if (dot(l, l) > 0.06) continue;
-    float q = length(l) * (0.75 + 0.5 * vn(vec3(normalize(l + 1e-4) * 2.0, b.w * 3.0 + float(i) * 7.0)));
+    float face = mix(1.0, FACING, smoothstep(0.45, 0.95, b.z));
+    float q = length(l) * (0.75 + 0.5 * vn(vec3(normalize(l + 1e-4) * 2.0, b.w * 3.0 + float(i) * 7.0))) / face;
     float k = smoothstep(0.15, 0.04, q);
     k *= smoothstep(0.25, 0.7, vn(vec3(p * 24.0, b.w * 6.0 + float(i))));
     float seep = smoothstep(0.065, 0.0, q);
     vec2 add = DT * vec2(
       k * PUFF * 1.5 * exp(-b.w * 5.0) + seep * 7.0 * exp(-b.w * 0.5),
       k * 14.0 * exp(-b.w * 7.0) + seep * 1.4 * exp(-b.w * 0.6));
+    add *= face;
     float front = smoothstep(LIMB - 0.12, LIMB + 0.12, b.z);
     d.xy += add * front;
     d.zw += add * (1.0 - front);

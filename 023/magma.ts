@@ -1,5 +1,5 @@
 import { busy, finish, pass, raf, software, unraf, type Opts, type Pass } from "./gl";
-import { BUBBLES, FULL_VS, MAGMA_FS, MAT_SCALE, SCARS, SPLASH } from "./shaders";
+import { BUBBLES, FULL_VS, MAGMA_FS, MAT_SCALE, SPLASH } from "./shaders";
 import { Smoke } from "./smoke";
 
 export type Hud = {
@@ -32,15 +32,32 @@ const CAM_Z = 5;
 const MARCH_ITER = 34;
 
 // BUBBLES
-// each slot swells, bursts and skins over a whole number of times per loop
+// each slot swells, bursts and closes a whole number of times per loop
 const CYCLES = [4, 3, 5, 4, 3, 5];
 const LIFE = 0.72;
 const OFFSET = [0.05, 0.4, 0.22, 0.71, 0.88, 0.55];
-const KEEP = 3;
-const SCAR_CYCLES = 2.2;
 const BURST = 0.5;
+const SHUT_S = 1.3; // change crater close time here
 const PUFF_S = 4.5;
 const RISE = 1.05;
+// CRATER SPACING
+// no two live spots closer than this, so craters never merge into one smear
+const GAP = 0.26; // change crater spacing here
+// SEAM SEARCH
+// sites go where the melt is exposed through the swell, the burst and the closing
+const WIDE = 40; // change free site candidates here
+const NEAR = 32;
+const HONE = 12;
+const HONE_RAD = 0.05;
+const REACH = 0.5; // change pointer pull radius here
+const PULL = 0.1;
+const SWELL = 0.2;
+// ROOM
+// a burst is sized to the melt it sits in, so it never reaches a plate
+const MIN_SIZE = 0.45; // change smallest burst here
+const ROOM_RAYS = 8;
+const ROOM_STEP = 0.01;
+const NONE = -1e9;
 
 export class Magma {
   onHud: (h: Hud) => void = () => {};
@@ -95,15 +112,18 @@ export class Magma {
 
   private rot = new Float32Array(9);
   // UNIFORMS
-  // live bubbles, then scars with w = 2 + age, as the shader reads them
-  private bub = new Float32Array((BUBBLES + SCARS) * 4);
+  // per bubble: sphere point and life, seed, how far the crater has closed after the pop
+  private bub = new Float32Array(BUBBLES * 4);
+  private seed = new Float32Array(BUBBLES);
+  private shut = new Float32Array(BUBBLES);
+  private span = new Float32Array(BUBBLES).fill(1);
+  // SITES
+  // one per slot, fixed on the sphere for the whole burst; the cycle it belongs to
   private cyc = new Int32Array(BUBBLES).fill(-1);
-  private sites = new Float32Array(BUBBLES * KEEP * 3);
-  private siteC = new Int32Array(BUBBLES * KEEP).fill(-0x7fffffff);
-  private scarN = 0;
+  private objs = new Float64Array(BUBBLES * 3);
+  private siteC = new Int32Array(BUBBLES).fill(-0x7fffffff);
   private smoke: Smoke | null = null;
   private hazy = false;
-  private spotObj = new Float32Array(BUBBLES * 4);
   private bursts = 0;
   private hudAt = -1e9;
 
@@ -256,6 +276,7 @@ export class Magma {
       gl.uniform1i(this.p.u.uIter, MARCH_ITER);
       gl.uniform1i(this.p.u.uSplash, SPLASH);
       gl.uniform1i(this.p.u.uOct, 4);
+      gl.uniform1i(this.p.u.uOne, 1);
     }
     if (!this.sized) this.resize();
     const rawMs = this.last ? now - this.last : 0;
@@ -332,7 +353,6 @@ export class Magma {
     const ox = r[0] * this.hx + r[1] * this.hy + r[2] * this.hz;
     const oy = r[3] * this.hx + r[4] * this.hy + r[5] * this.hz;
     const oz = r[6] * this.hx + r[7] * this.hy + r[8] * this.hz;
-    let sn = 0;
     for (let i = 0; i < BUBBLES; i++) {
       const n = CYCLES[i];
       const per = LOOP_S / n;
@@ -343,81 +363,131 @@ export class Magma {
       if (c !== this.cyc[i]) {
         if (this.cyc[i] >= 0 && this.drawn) this.bursts++;
         this.cyc[i] = c;
-        if (this.heat > 0.4) {
-          const j = hash(i * 13 + c) - 0.5;
-          const l = hash(i * 7 + c * 3) - 0.5;
-          toMat(ox + j * 0.25, oy + l * 0.25, oz + (j - l) * 0.2, this.tau());
-          this.store(i, c, MAT[0], MAT[1], MAT[2]);
-        }
+        if (this.heat > 0.4) this.under(i, c, ox, oy, oz);
       }
-      const at = this.site(i, c);
-      b[o] = this.sites[at];
-      b[o + 1] = this.sites[at + 1];
-      b[o + 2] = this.sites[at + 2];
+      this.site(i, c);
+      const age = (f - c - BURST * LIFE) * per;
+      b[o] = this.objs[i * 3];
+      b[o + 1] = this.objs[i * 3 + 1];
+      b[o + 2] = this.objs[i * 3 + 2];
       b[o + 3] = u > 0 && u < 1 ? u : 0;
-      if (b[o + 3] > 0) {
-        toObj(b[o], b[o + 1], b[o + 2], this.tau());
-        this.spotObj[o] = OBJ[0];
-        this.spotObj[o + 1] = OBJ[1];
-        this.spotObj[o + 2] = OBJ[2];
-      }
+      this.shut[i] = Math.min(1, Math.max(0, age / SHUT_S));
       // PUFF
       // the burst as the smoke sees it: screen place, strength by facing, age
       if (this.smoke) {
         const q = this.smoke.burst;
-        const age = (f - c - BURST * LIFE) * per;
         q[o + 3] = age > 0 && age < PUFF_S ? age : 0;
         if (q[o + 3] > 0) {
-          toObj(b[o], b[o + 1], b[o + 2], this.tau());
-          const z = r[2] * OBJ[0] + r[5] * OBJ[1] + r[8] * OBJ[2];
+          const z = r[2] * b[o] + r[5] * b[o + 1] + r[8] * b[o + 2];
           const k = (CAM_Z * RISE) / (CAM_Z - z * RISE);
-          q[o] = (r[0] * OBJ[0] + r[3] * OBJ[1] + r[6] * OBJ[2]) * k;
-          q[o + 1] = (r[1] * OBJ[0] + r[4] * OBJ[1] + r[7] * OBJ[2]) * k;
+          q[o] = (r[0] * b[o] + r[3] * b[o + 1] + r[6] * b[o + 2]) * k;
+          q[o + 1] = (r[1] * b[o] + r[4] * b[o + 1] + r[7] * b[o + 2]) * k;
           q[o + 2] = z;
         }
       }
-      // SCARS
-      // each closed crater of this slot, aged from the moment it skinned over
-      for (let m = 0; m < KEEP; m++) {
-        const cm = c - m;
-        const old = this.t - (cm + LIFE - OFFSET[i]) * per;
-        const a = old / (SCAR_CYCLES * per);
-        if (a < 0 || a >= 1) continue;
-        const k = this.site(i, cm);
-        const q = (BUBBLES + sn) * 4;
-        b[q] = this.sites[k];
-        b[q + 1] = this.sites[k + 1];
-        b[q + 2] = this.sites[k + 2];
-        b[q + 3] = 2 + a;
-        sn++;
-      }
     }
-    this.scarN = sn;
   }
 
   // SITE
-  // remembered if a warm pointer placed it, else hashed from slot and cycle
+  // pointer-placed, else the deepest clear seam among hashed candidates
   private site(i: number, c: number) {
-    const slot = i * KEEP + (((c % KEEP) + KEEP) % KEEP);
-    if (this.siteC[slot] !== c) {
-      const n = CYCLES[i];
-      const k = ((c % n) + n) % n;
-      const lat = (hash(i * 31 + k * 7) * 2 - 1) * 0.7;
-      const lon = hash(i * 17 + k * 11 + 5) * Math.PI * 2;
-      const cl = Math.sqrt(1 - lat * lat);
-      this.store(i, c, cl * Math.cos(lon), lat, cl * Math.sin(lon));
+    if (this.siteC[i] === c) return;
+    const n = CYCLES[i];
+    const k = ((c % n) + n) % n;
+    const per = LOOP_S / n;
+    this.pick(i, c, i * 31 + k * 7, 0, 1, 0, 0, (c - OFFSET[i]) * per, per);
+  }
+
+  // UNDER THE POINTER
+  // the deepest clear seam near the warm spot; else the hashed site stands
+  private under(i: number, c: number, ox: number, oy: number, oz: number) {
+    const l = Math.hypot(ox, oy, oz) || 1;
+    this.pick(i, c, i * 13 + c * 3, ox / l, oy / l, oz / l, REACH, this.t, LOOP_S / CYCLES[i]);
+  }
+
+  // PICK
+  // scored by seam depth at its shallowest while visible, then honed round the best
+  private pick(
+    slot: number,
+    c: number,
+    salt: number,
+    px: number,
+    py: number,
+    pz: number,
+    reach: number,
+    born: number,
+    per: number,
+  ) {
+    const ts = born + SWELL * LIFE * per;
+    const tb = born + BURST * LIFE * per;
+    const te = tb + SHUT_S;
+    const n = reach > 0 ? NEAR : WIDE;
+    let best = NONE;
+    let bx = 0;
+    let by = 1;
+    let bz = 0;
+    for (let a = 0; a < n + HONE; a++) {
+      const h1 = hash(salt + a * 101);
+      const h2 = hash(salt * 3 + 5 + a * 53);
+      if (a >= n) {
+        if (best === NONE) break;
+        near(bx, by, bz, HONE_RAD * Math.sqrt(h1), h2 * Math.PI * 2);
+      } else if (reach > 0) {
+        near(px, py, pz, reach * h1 * h1, h2 * Math.PI * 2);
+      } else {
+        const lat = (h1 * 2 - 1) * 0.7;
+        const cl = Math.sqrt(1 - lat * lat);
+        PT[0] = cl * Math.cos(h2 * Math.PI * 2);
+        PT[1] = lat;
+        PT[2] = cl * Math.sin(h2 * Math.PI * 2);
+      }
+      const x = PT[0];
+      const y = PT[1];
+      const z = PT[2];
+      if (!this.clear(slot, x, y, z, born)) continue;
+      const far = reach > 0 ? PULL * Math.hypot(x - px, y - py, z - pz) : 0;
+      const d = fit(x, y, z, ts, tb, te, best + far) - far;
+      if (d <= best) continue;
+      best = d;
+      bx = x;
+      by = y;
+      bz = z;
     }
-    return slot * 3;
-  }
-
-  private store(i: number, c: number, x: number, y: number, z: number) {
-    const slot = i * KEEP + (((c % KEEP) + KEEP) % KEEP);
+    if (best === NONE) {
+      if (reach > 0) return;
+      bx = PT[0];
+      by = PT[1];
+      bz = PT[2];
+    }
+    const l = Math.hypot(bx, by, bz) || 1;
     this.siteC[slot] = c;
-    site(this.sites, slot * 3, x, y, z);
+    this.seed[slot] = hash(slot * 977 + c * 131);
+    this.objs[slot * 3] = bx / l;
+    this.objs[slot * 3 + 1] = by / l;
+    this.objs[slot * 3 + 2] = bz / l;
+    const rad = 0.06 + 0.02 * fract(this.seed[slot] * 7.31);
+    let free = room(bx / l, by / l, bz / l, tb, rad);
+    free = room(bx / l, by / l, bz / l, ts, free);
+    free = room(bx / l, by / l, bz / l, te, free);
+    this.span[slot] = Math.max(MIN_SIZE, free / rad);
   }
 
-  private tau() {
-    return ((this.t % LOOP_S) / LOOP_S) * Math.PI * 2;
+  // CLEAR
+  // far enough from every other site alive at that time
+  private clear(slot: number, x: number, y: number, z: number, t: number) {
+    const l = Math.hypot(x, y, z) || 1;
+    for (let s = 0; s < BUBBLES; s++) {
+      if (s === slot || this.siteC[s] === -0x7fffffff) continue;
+      const per = LOOP_S / CYCLES[s];
+      const born = (this.siteC[s] - OFFSET[s]) * per;
+      if (t < born - per * 0.2 || t > born + LIFE * per) continue;
+      const o = s * 3;
+      const dx = x / l - this.objs[o];
+      const dy = y / l - this.objs[o + 1];
+      const dz = z / l - this.objs[o + 2];
+      if (dx * dx + dy * dy + dz * dz < GAP * GAP) return false;
+    }
+    return true;
   }
 
   private draw() {
@@ -438,8 +508,9 @@ export class Magma {
     const oz = r[6] * this.hx + r[7] * this.hy + r[8] * this.hz;
     gl.uniform4f(u.uHeat, ox, oy, oz, this.heat);
     gl.uniform4fv(u.uSpot, this.bub);
-    gl.uniform4fv(u.uSpotObj, this.spotObj);
-    gl.uniform1i(u.uSpotN, BUBBLES + this.scarN);
+    gl.uniform1fv(u.uSeed, this.seed);
+    gl.uniform1fv(u.uShut, this.shut);
+    gl.uniform1fv(u.uSize, this.span);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -535,11 +606,10 @@ export class Magma {
 }
 
 // CRUST FRAME
-// cpu mirror of the shader's domain(), both ways, to seed bubbles and place craters
-const MAT = new Float64Array(3);
-const OBJ = new Float64Array(3);
-const TMP = new Float64Array(3);
-const MAT_ITER = 3;
+// cpu mirror of the shader's domain() and seams, so bursts start in exposed melt
+const Q = new Float64Array(3);
+const H3 = new Float64Array(3);
+const PT = new Float64Array(3);
 
 function h13(x: number, y: number, z: number) {
   x = fract(x * 0.1031);
@@ -569,7 +639,20 @@ function vn(x: number, y: number, z: number) {
   return lerp(lerp(a, b, fy), lerp(c, e, fy), fz);
 }
 
-function toMat(x: number, y: number, z: number, tau: number) {
+function h33(x: number, y: number, z: number) {
+  x = fract(x * 0.1031);
+  y = fract(y * 0.103);
+  z = fract(z * 0.0973);
+  const d = x * (y + 33.33) + y * (x + 33.33) + z * (z + 33.33);
+  x += d;
+  y += d;
+  z += d;
+  H3[0] = fract((x + y) * z);
+  H3[1] = fract((x + x) * y);
+  H3[2] = fract((y + x) * x);
+}
+
+function toQ(x: number, y: number, z: number, tau: number) {
   const l = Math.hypot(x, y, z) || 1;
   x /= l;
   y /= l;
@@ -584,31 +667,101 @@ function toMat(x: number, y: number, z: number, tau: number) {
   const wx = vn(mx * 2.1 + lx, y * 2.1 + ly, mz * 2.1);
   const wy = vn(mx * 2.1 + 31 - lx, y * 2.1 + 31 - ly, mz * 2.1 + 31);
   const wz = vn(mx * 2.1 + 57 + ly, y * 2.1 + 57 + lx, mz * 2.1 + 57);
-  const qx = mx + ((wx - 0.5) * 1.25) / MAT_SCALE[0];
-  const qy = y + ((wy - 0.5) * 1.25) / MAT_SCALE[1];
-  const qz = mz + ((wz - 0.5) * 1.25) / MAT_SCALE[2];
-  const k = Math.hypot(qx, qy, qz) || 1;
-  MAT[0] = qx / k;
-  MAT[1] = qy / k;
-  MAT[2] = qz / k;
+  Q[0] = mx * MAT_SCALE[0] + (wx - 0.5) * 1.25;
+  Q[1] = y * MAT_SCALE[1] + (wy - 0.5) * 1.25;
+  Q[2] = mz * MAT_SCALE[2] + (wz - 0.5) * 1.25;
 }
 
-// INVERSE
-// fixed-point iteration, MAT_ITER corrections, into OBJ
-function toObj(x: number, y: number, z: number, tau: number) {
-  TMP[0] = x;
-  TMP[1] = y;
-  TMP[2] = z;
-  for (let i = 0; i < MAT_ITER; i++) {
-    toMat(TMP[0], TMP[1], TMP[2], tau);
-    TMP[0] += x - MAT[0];
-    TMP[1] += y - MAT[1];
-    TMP[2] += z - MAT[2];
+// SEAM
+// how far inside the melt a sphere point is, as the shader cuts it
+function seam(x: number, y: number, z: number, t: number) {
+  const tau = tauAt(t);
+  const l = Math.hypot(x, y, z) || 1;
+  x /= l;
+  y /= l;
+  z /= l;
+  toQ(x, y, z, tau);
+  const qx = Q[0];
+  const qy = Q[1];
+  const qz = Q[2];
+  const ix = Math.floor(qx);
+  const iy = Math.floor(qy);
+  const iz = Math.floor(qz);
+  let f1 = 9;
+  let f2 = 9;
+  for (let k = 0; k < 27; k++) {
+    const gx = ix + (k % 3) - 1;
+    const gy = iy + (Math.floor(k / 3) % 3) - 1;
+    const gz = iz + Math.floor(k / 9) - 1;
+    h33(gx, gy, gz);
+    const rx = gx + H3[0] * 0.8 + 0.1 - qx;
+    const ry = gy + H3[1] * 0.8 + 0.1 - qy;
+    const rz = gz + H3[2] * 0.8 + 0.1 - qz;
+    const d = rx * rx + ry * ry + rz * rz;
+    if (d < f1) {
+      f2 = f1;
+      f1 = d;
+    } else if (d < f2) f2 = d;
   }
-  const l = Math.hypot(TMP[0], TMP[1], TMP[2]) || 1;
-  OBJ[0] = TMP[0] / l;
-  OBJ[1] = TMP[1] / l;
-  OBJ[2] = TMP[2] / l;
+  const nE = vn(qx * 6.5, qy * 6.5, qz * 6.5);
+  const nBand = vn(x * 1.6 + 4, y * 1.6 + 4, z * 1.6 + 4);
+  const nFuse = vn(qx * 0.9 + 13, qy * 0.9 + 13, qz * 0.9 + 13);
+  const e = Math.sqrt(f2) - Math.sqrt(f1) + 0.09 * (nE - 0.5);
+  const band = Math.sin(y * 5.2 + 2.2 * nBand - tau);
+  const open = smooth(0.45, 0.97, band) * (0.25 + 0.75 * (0.5 + 0.5 * Math.sin(tau + 0.9)));
+  return lerp(-0.06, 0.045, smooth(0.42, 0.6, nFuse)) + 0.38 * open - e;
+}
+
+// FIT
+// shallowest seam depth at a fixed point from the visible swell to the crater closing
+function fit(x: number, y: number, z: number, ts: number, tb: number, te: number, floor: number) {
+  let d = seam(x, y, z, tb);
+  if (d <= floor) return d;
+  d = Math.min(d, seam(x, y, z, ts));
+  if (d <= floor) return d;
+  return Math.min(d, seam(x, y, z, te));
+}
+
+// ROOM
+// distance from a melt point to the nearest plate edge, looked for out to max
+function room(x: number, y: number, z: number, t: number, max: number) {
+  let free = max;
+  for (let k = 0; k < ROOM_RAYS; k++) {
+    const ang = (k / ROOM_RAYS) * Math.PI * 2;
+    for (let d = ROOM_STEP; d < free; d += ROOM_STEP) {
+      near(x, y, z, d, ang);
+      if (seam(PT[0], PT[1], PT[2], t) > 0) continue;
+      free = d;
+      break;
+    }
+  }
+  return free;
+}
+
+// NEAR
+// a unit point at chord distance d from another, round it by ang
+function near(x: number, y: number, z: number, d: number, ang: number) {
+  const up = Math.abs(y) < 0.9;
+  let ux = up ? -z : 0;
+  let uy = up ? 0 : z;
+  let uz = up ? x : -y;
+  const ul = Math.hypot(ux, uy, uz) || 1;
+  ux /= ul;
+  uy /= ul;
+  uz /= ul;
+  const c = d * Math.cos(ang);
+  const s = d * Math.sin(ang);
+  const nx = x + c * ux + s * (y * uz - z * uy);
+  const ny = y + c * uy + s * (z * ux - x * uz);
+  const nz = z + c * uz + s * (x * uy - y * ux);
+  const l = Math.hypot(nx, ny, nz) || 1;
+  PT[0] = nx / l;
+  PT[1] = ny / l;
+  PT[2] = nz / l;
+}
+
+function tauAt(t: number) {
+  return (t / LOOP_S) * Math.PI * 2;
 }
 
 function fract(x: number) {
@@ -619,14 +772,12 @@ function lerp(a: number, b: number, t: number) {
   return a + (b - a) * t;
 }
 
+function smooth(a: number, b: number, x: number) {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
 function hash(x: number) {
   const s = Math.sin(x * 127.1 + 311.7) * 43758.5453;
   return s - Math.floor(s);
-}
-
-function site(b: Float32Array, o: number, x: number, y: number, z: number) {
-  const l = Math.hypot(x, y, z) || 1;
-  b[o] = x / l;
-  b[o + 1] = y / l;
-  b[o + 2] = z / l;
 }

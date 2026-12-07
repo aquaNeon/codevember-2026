@@ -6,7 +6,6 @@ void main() {
 
 export const BUBBLES = 6;
 export const SPLASH = 17;
-export const SCARS = BUBBLES * 3;
 // MATERIAL FRAME
 // plate domain divided back to sphere units
 export const MAT_SCALE = [1.65, 3.7, 1.65] as const;
@@ -20,14 +19,16 @@ uniform mat3  uRot;
 uniform float uTau;
 uniform float uState;
 uniform vec4  uHeat;
-uniform vec4  uSpot[${BUBBLES + SCARS}];
-uniform vec4  uSpotObj[${BUBBLES}];
+uniform vec4  uSpot[${BUBBLES}];
+uniform float uSeed[${BUBBLES}];
+uniform float uShut[${BUBBLES}];
+uniform float uSize[${BUBBLES}];
+uniform int   uOne;
 uniform int   uCells;
 uniform int   uBubN;
 uniform int   uIter;
 uniform int   uSplash;
 uniform int   uOct;
-uniform int   uSpotN;
 
 out vec4 outColor;
 
@@ -38,6 +39,13 @@ const vec3  BG = vec3(0.0);
 const float BURST = 0.5;
 const float CRUST = 1.06;
 const vec3  MAT = vec3(${MAT_SCALE.join(", ")});
+// NOISE JOBS
+// scale and offset per batched vn() call, read from constant tables instead of select chains
+const float FIELD_S[5] = float[](6.5, 1.6, 0.9, 0.7, 1.0);
+const float FIELD_O[5] = float[](0.0, 4.0, 13.0, 3.0, 0.0);
+const float RELIEF_S[7] = float[](2.4, 11.0, 23.0, 47.0, 95.0, 190.0, 52.0);
+const float RELIEF_O[7] = float[](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.0);
+const float CRUST_S[4] = float[](8.0, 15.0, 100.0, 200.0);
 
 // NOISE
 float h13(vec3 p) {
@@ -74,8 +82,8 @@ float fbm(vec3 p) {
   return s;
 }
 // RIDGED
-float ridge(vec3 p) {
-  return 1.0 - abs(2.0 * vn(p) - 1.0);
+float ridged(float v) {
+  return 1.0 - abs(2.0 * v - 1.0);
 }
 
 // CELLS
@@ -133,7 +141,14 @@ vec3 domain(vec3 n) {
   vec3 m = n;
   m.xz = rot(0.16 * sin(uTau + n.y * 2.4)) * m.xz;
   vec3 loop = vec3(cos(uTau), sin(uTau), 0.0) * 0.18;
-  vec3 w = vec3(vn(m * 2.1 + loop), vn(m * 2.1 + 31.0 - loop), vn(m * 2.1 + 57.0 + loop.yxz));
+  vec3 b = m * 2.1;
+  vec3 w = vec3(0.0);
+  // WARP
+  // one vn() site per batch, rolled by a uniform bound: each inlined noise costs compile time
+  for (int j = 0; j < 3 * uOne; j++) {
+    float v = vn(j == 0 ? b + loop : j == 1 ? b + 31.0 - loop : b + 57.0 + loop.yxz);
+    w = j == 0 ? vec3(v, w.yz) : j == 1 ? vec3(w.x, v, w.z) : vec3(w.xy, v);
+  }
   return m * MAT + (w - 0.5) * 1.25;
 }
 
@@ -142,9 +157,6 @@ vec3 domain(vec3 n) {
 Surf surf(vec3 n, int mode) {
   Surf s;
   vec3 q = domain(n);
-  // MATERIAL SPACE
-  // bubbles and scars live here, so they ride the plate's shear and drift
-  vec3 md = normalize(q / MAT);
   vec3 cc;
   // PLATES
   // one vor() call site for plates and melt cells; inlining twice doubles the compile
@@ -160,34 +172,68 @@ Surf surf(vec3 n, int mode) {
       cc = c0;
     } else cv = r0;
   }
-  float e = v.y - v.x + 0.09 * (vn(q * 6.5) - 0.5);
+
+  // FIELD NOISE
+  // seam jitter, bands, fuse, thickness, veins, then churn and swirl octaves
+  vec3 flow = q * 2.2 + vec3(cos(uTau), 0.0, sin(uTau)) * 0.7;
+  vec3 fq = q * vec3(3.0, 6.0, 3.0) + vec3(sin(uTau), 0.0, cos(uTau)) * 0.9;
+  float nE = 0.0;
+  float nBand = 0.0;
+  float nFuse = 0.0;
+  float nThick = 0.0;
+  float nVein = 0.0;
+  float churn = 0.0;
+  float swirl = 0.0;
+  vec3 fp = flow;
+  float fa = 0.5;
+  int jobs = 5 + uOct * (mode == 2 ? 2 : 1);
+  for (int j = 0; j < jobs; j++) {
+    int o = j - 5;
+    if (o == uOct) {
+      fp = q * 7.0 - vec3(cos(uTau), 0.0, sin(uTau)) * 1.2;
+      fa = 0.5;
+    }
+    int k = min(j, 4);
+    vec3 a = j < 5 ? (j == 1 ? n : j == 4 ? fq : q) * FIELD_S[k] + FIELD_O[k] : fp;
+    float nv = vn(a);
+    if (j == 0) nE = nv;
+    else if (j == 1) nBand = nv;
+    else if (j == 2) nFuse = nv;
+    else if (j == 3) nThick = nv;
+    else if (j == 4) nVein = nv;
+    else {
+      if (o < uOct) churn += fa * nv;
+      else swirl += fa * nv;
+      fp = fp * 2.03 + 17.1;
+      fa *= 0.5;
+    }
+  }
+  float e = v.y - v.x + 0.09 * (nE - 0.5);
   s.id = v.z;
   s.q = q;
 
   // OPEN
   // latitude bands, noise-warped, width oscillating over the loop
-  float band = sin(n.y * 5.2 + 2.2 * vn(n * 1.6 + 4.0) - uTau);
+  float band = sin(n.y * 5.2 + 2.2 * nBand - uTau);
   float open = smoothstep(0.45, 0.97, band) * (0.25 + 0.75 * uState);
   float hdot = max(dot(n, uHeat.xyz), 0.0);
   open += uHeat.w * 0.13 * smoothstep(0.9, 1.0, hdot);
 
   // CRUST
   // seams either fused into folds or open as cracks
-  float fuse = smoothstep(0.42, 0.6, vn(q * 0.9 + 13.0));
+  float fuse = smoothstep(0.42, 0.6, nFuse);
   float w = mix(-0.06, 0.045, fuse) + 0.38 * open;
   vec3 rnd = h33(cc * 3.1) - 0.5;
   float bevel = mix(0.3, 0.05 + 0.14 * (rnd.z + 0.5), fuse);
   float c = clamp((e - w) / bevel, 0.0, 1.0);
   float prof = pow(c * (2.0 - c), 0.65) * step(0.0001, c);
 
-  float thick = 0.06 + 0.03 * (vn(q * 0.7 + 3.0) - 0.5);
+  float thick = 0.06 + 0.03 * (nThick - 0.5);
   float tilt = 0.014 * dot(q - cc, normalize(rnd + vec3(0.0, 0.25, 0.0)));
   float pillow = 0.026 * (1.0 - smoothstep(0.0, 0.85, v.x));
   float ph = prof * (thick + tilt + pillow);
 
   // MELT LEVEL
-  vec3 flow = q * 2.2 + vec3(cos(uTau), 0.0, sin(uTau)) * 0.7;
-  float churn = fbm(flow);
   float melt = 0.004 * churn;
 
   // CRUST OR MELT
@@ -200,7 +246,8 @@ Surf surf(vec3 n, int mode) {
   float thin = 0.0;
   float rimC = 0.0;
   float pCov = 0.0;
-  vec3  pSite = vec3(0.0);
+  vec3  pSite = vec3(0.0, 1.0, 0.0);
+  float pSeed = 0.0;
   float pX = 1.0;
   float pHeat = 0.0;
   float pAge = 0.0;
@@ -211,58 +258,83 @@ Surf surf(vec3 n, int mode) {
   float skin = 0.0;
   float rip = 0.0;
   // SPOTS
-  // live bubbles, then scars (w = 2 + age); shared noise sampled outside the loop
+  // live bubbles at fixed sphere points; uShut runs 0 to 1 as the crater closes after the pop
   float nearest = 9.0;
-  for (int i = 0; i < uSpotN; i++) {
+  vec3 nc = vec3(0.0);
+  float ns = 0.0;
+  for (int i = 0; i < uBubN; i++) {
     vec4 b = uSpot[i];
-    if (b.w <= 0.0 || (b.w >= 1.0 && b.w < 2.0)) continue;
-    nearest = min(nearest, length(md - b.xyz));
+    if (b.w <= 0.0 || b.w >= 1.0 || uShut[i] >= 1.0) continue;
+    float d = length(n - b.xyz);
+    if (d < nearest) {
+      nearest = d;
+      nc = b.xyz;
+      ns = uSeed[i];
+    }
   }
+  // CRATER NOISE
+  // polar, in the nearest crater's own frame and seed: its cracks radiate and ride with it
   float N9 = 0.5;
   float N31 = 0.5;
-  float tex = 0.5;
   float N55 = 0.5;
+  float tex = 0.5;
   float craze = 0.0;
+  float nRad = 0.5;
   if (nearest < 0.26) {
-    N9 = vn(md * 9.0);
-    N31 = vn(md * 31.0);
-    float N14 = vn(md * 14.0);
-    tex = 0.6 * vn(md * 16.0 + 5.0) + 0.4 * N31;
-    N55 = vn(md * 55.0);
-    vec3 cz = md * 44.0 + 1.5 * (vec3(N9, N14, N31) - 0.5);
-    craze = max(ridge(cz), ridge(cz * 0.55 + 7.0) * 0.98);
+    vec3 l = n - nc;
+    vec3 t1 = normalize(cross(nc, abs(nc.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+    vec2 uv = vec2(dot(l, t1), dot(l, cross(nc, t1)));
+    float lr = length(uv);
+    vec2 dir = uv / (lr + 1e-5);
+    vec3 sv = ns * vec3(7.1, 3.3, 5.7);
+    float N16 = 0.5;
+    for (int j = 0; j < 7 * uOne; j++) {
+      vec3 a = j == 0 ? l * 9.0 + sv : j == 1 ? l * 31.0 + sv : j == 2 ? l * 16.0 + sv + 5.0 : j == 3 ? l * 55.0 + sv
+        : j == 4 ? vec3(dir * 1.7 + 0.6 * (vec2(N9, N31) - 0.5), lr * 9.0) + sv : j == 5 ? vec3(dir * 2.9 + 0.6 * (vec2(N31, N9) - 0.5), lr * 16.0) + sv + 7.0 : vec3(lr * 70.0, dir * 0.5) + sv + 3.0;
+      float nv = vn(a);
+      if (j == 0) N9 = nv;
+      else if (j == 1) N31 = nv;
+      else if (j == 2) N16 = nv;
+      else if (j == 3) N55 = nv;
+      else if (j == 4) nRad = nv;
+      craze = j == 4 ? ridged(nv) : j == 5 ? max(craze, ridged(nv) * 0.97) : j == 6 ? max(craze, ridged(nv) * 0.9 * smoothstep(0.2, 0.6, N9)) : craze;
+    }
+    tex = 0.6 * N16 + 0.4 * N31;
   }
-  float wob = 1.0 + 0.3 * (N9 - 0.5) + 0.55 * (N31 - 0.5) + 0.3 * (N55 - 0.5);
-  for (int i = 0; i < uSpotN; i++) {
+  // ROUND RIM
+  // low-frequency wobble only, so the outline stays a rough circle
+  float wob = 1.0 + 0.22 * (N9 - 0.5) + 0.1 * (N31 - 0.5);
+  for (int i = 0; i < uBubN; i++) {
     vec4 b = uSpot[i];
-    bool isScar = b.w >= 2.0;
-    if (!isScar && (b.w <= 0.0 || b.w >= 1.0)) continue;
-    float d = length(md - b.xyz);
+    if (b.w <= 0.0 || b.w >= 1.0 || uShut[i] >= 1.0) continue;
+    float d = length(n - b.xyz);
     if (d > 0.26) continue;
     float u = b.w;
-    float r = 0.065 + 0.03 * h13(b.xyz * 7.0);
-    if (!isScar && u < BURST) {
+    float sz = uSize[i];
+    float r = (0.06 + 0.02 * fract(uSeed[i] * 7.31)) * sz; // change bubble size range here
+    if (u < BURST) {
       float k = u / BURST;
       float x = d / (r * (0.55 + 0.45 * k));
       float dm = max(0.0, 1.0 - x * x);
-      lift = max(lift, 0.075 * k * k * dm * sqrt(dm));
+      lift = max(lift, 0.075 * sz * k * k * dm * sqrt(dm));
       thin = max(thin, k * k * smoothstep(1.0, 0.1, x));
-      float cr = craze;
       float cw = (0.02 + 0.18 * k * k) * smoothstep(1.1, 0.0, x);
-      crack = max(crack, smoothstep(1.0 - cw, 1.0 - cw * 0.3, cr) * smoothstep(1.0, 0.35, x) * smoothstep(0.15, 0.5, k));
+      crack = max(crack, smoothstep(1.0 - cw, 1.0 - cw * 0.3, craze) * smoothstep(1.0, 0.35, x) * smoothstep(0.15, 0.5, k));
       bubHot = max(bubHot, (0.6 + 0.35 * k) * smoothstep(1.0, 0.0, x));
     } else {
-      float k = isScar ? 1.0 : (u - BURST) / (1.0 - BURST);
-      float a = isScar ? u - 2.0 : 0.0;
+      float k = uShut[i];
+      float a = smoothstep(0.35, 1.0, k);
       float sag = 1.0 - smoothstep(0.0, 0.035, k);
       float xd = d / r;
       float dm = max(0.0, 1.0 - xd * xd);
-      lift = max(lift, 0.075 * sag * dm * sqrt(dm));
+      lift = max(lift, 0.075 * sz * sag * dm * sqrt(dm));
       float R = r * (0.3 + 0.62 * smoothstep(0.0, 0.05, k));
       float x = d / (R * wob);
       float inHole = smoothstep(1.1, 0.88, x);
-      float keep = isScar ? smoothstep(a * 1.2 - 0.14, a * 1.2, tex) : 1.0;
-      rimC = max(rimC, 0.011 * exp(-pow((x - 1.08) / 0.13, 2.0)) * (0.4 + N55) * smoothstep(0.0, 0.08, k) * keep * (1.0 - a));
+      // HEAL
+      // the rim melts back first, the vent last, nothing left once the crater has closed
+      float keep = smoothstep(a * 1.35 - 0.15, a * 1.35, 1.0 - 0.5 * x + 0.35 * (tex - 0.5));
+      rimC = max(rimC, 0.011 * exp(-pow((x - 1.08) / 0.13, 2.0)) * (0.6 + 0.6 * N55) * smoothstep(0.0, 0.08, k) * keep);
       float close = 1.0 - pow(1.0 - smoothstep(0.1, 1.0, k), 1.6);
       float front = 1.02 * (1.0 - close);
       float xf = x + 0.22 * (tex - 0.5);
@@ -279,13 +351,27 @@ Surf surf(vec3 n, int mode) {
       if (cov > pCov) {
         pCov = cov;
         pSite = b.xyz;
+        pSeed = uSeed[i];
         pX = x;
-        pHeat = isScar ? 0.4 * exp(-a * 3.5) : mix(1.0, 0.4, close);
+        pHeat = mix(1.0, 0.45, close);
         pAge = a;
         pFront = exp(-max(xf - front, 0.0) / 0.07) * (1.0 - close);
       }
     }
   }
+
+  // MELT ONLY
+  // a burst shapes and lights the melt alone; the mask fades out at the foot of the plate wall
+  float wet = 1.0 - smoothstep(0.0, 0.3, prof);
+  lift *= wet;
+  thin *= wet;
+  crack *= wet;
+  rimC *= wet;
+  pCov *= wet;
+  hole *= wet;
+  bubHot *= wet;
+  skin *= wet;
+  rip *= wet;
 
   skin = max(skin, thin * (1.0 - crustK) * 0.45);
   thin *= crustK;
@@ -298,15 +384,27 @@ Surf surf(vec3 n, int mode) {
   float ph0 = ph;
   if (mode > 0 && prof > 0.0) {
     // RELIEF
+    // two fbm calls, then fold, wrinkle, grain and pits batched through one vn() site
     vec3 sd = normalize(vec3(rnd.y, 2.5, rnd.z));
-    float rp = dot(q - cc, sd) * 26.0 + 9.0 * fbm(q * 1.7 + rnd * 9.0);
+    float rf = fbm(q * 1.7 + rnd * 9.0);
+    float swell = fbm(q * 2.6 + rnd * 5.0);
+    float fold = 0.0;
+    float wrinkle = 0.0;
+    float grain = 0.0;
+    float pit = 0.0;
+    for (int j = 0; j < 7 * uOne; j++) {
+      float nv = vn(q * RELIEF_S[j] + RELIEF_O[j] + (j == 0 ? rnd * 4.0 : vec3(0.0)));
+      if (j == 0) fold = ridged(nv);
+      else if (j == 1) wrinkle = nv;
+      else if (j == 2) wrinkle += 0.5 * nv;
+      else if (j == 3) wrinkle += 0.25 * nv;
+      else if (j == 4) grain = nv;
+      else if (j == 5) grain += 0.5 * nv;
+      else pit = smoothstep(0.72, 0.86, nv);
+    }
+    float rp = dot(q - cc, sd) * 26.0 + 9.0 * rf;
     float rope = 1.0 - abs(sin(rp));
     rope = rope * rope * (1.0 - 0.6 * smoothstep(0.0, 1.0, prof * prof));
-    float fold = ridge(q * 2.4 + rnd * 4.0);
-    float wrinkle = vn(q * 11.0) + 0.5 * vn(q * 23.0) + 0.25 * vn(q * 47.0);
-    float swell = fbm(q * 2.6 + rnd * 5.0);
-    float grain = vn(q * 95.0) + 0.5 * vn(q * 190.0);
-    float pit = smoothstep(0.72, 0.86, vn(q * 52.0 + 7.0));
     ph += prof * (0.0045 * rope + 0.01 * fold * fold + 0.004 * (wrinkle - 0.875) +
       0.022 * (swell - 0.5) + 0.0011 * (grain - 0.75) - 0.0028 * pit);
   }
@@ -318,19 +416,32 @@ Surf surf(vec3 n, int mode) {
   ph += rimC;
 
   // NEW CRUST
-  // ropy rings over a crater, bent by the plate's folds; glow lingers in cracks
+  // ropy rings round a sunken vent; radial and ring cracks glow, then cool with age
   float ember = 0.0;
   if (pCov > 0.0) {
-    vec3 sd = pSite * 13.0;
-    float ring = 0.5 + 0.5 * sin(26.0 * sqrt(pX) + 8.0 * vn(q * 5.0 + sd));
-    ring *= smoothstep(0.3, 0.7, vn(q * 9.0 - sd));
-    float grain = vn(q * 60.0 + sd) + 0.5 * vn(q * 120.0 - sd);
-    float nh = 0.064 + 0.006 * smoothstep(0.9, 0.2, pX) + 0.0035 * ring * ring + 0.0016 * (grain - 0.75);
+    vec3 l = n - pSite;
+    vec3 sv = pSeed * vec3(7.1, 3.3, 5.7);
+    float nRing = 0.5;
+    float nMask = 0.5;
+    float grain = 0.0;
+    for (int j = 0; j < 4 * uOne; j++) {
+      vec3 a = l * CRUST_S[j] + sv * float(1 - 2 * (j & 1));
+      float nv = vn(a);
+      if (j == 0) nRing = nv;
+      else if (j == 1) nMask = nv;
+      else if (j == 2) grain = nv;
+      else grain += 0.5 * nv;
+    }
+    float ring = 0.5 + 0.5 * sin(26.0 * sqrt(pX) + 8.0 * nRing);
+    ring *= smoothstep(0.3, 0.7, nMask);
+    float radial = smoothstep(0.9, 0.98, ridged(nRad)) * smoothstep(0.1, 0.3, pX) * smoothstep(1.1, 0.75, pX);
+    float circ = exp(-pow((pX - 0.62 - 0.1 * (nRing - 0.5)) / 0.035, 2.0)) * smoothstep(0.4, 0.65, nMask);
+    float vent = smoothstep(0.5, 0.0, pX);
+    float cracks = max(radial, circ * 0.6) * (1.0 - 0.5 * pX);
+    float nh = 0.064 - 0.008 * vent + 0.0035 * ring * ring * (1.0 - vent) + 0.0016 * (grain - 0.75) - 0.002 * cracks;
     float own = ph - ph0;
     ph = mix(ph, melt + lift + nh * mix(0.45, 1.0, prof) + own * 0.7, pCov);
-    float cracks = smoothstep(0.86, 0.97, ridge(md * 58.0 + sd));
-    float spots = smoothstep(0.8, 0.93, vn(md * 36.0 + sd));
-    ember = pCov * max(pFront * 0.9, (cracks + 0.8 * spots * smoothstep(0.7, 0.0, pX)) * pHeat);
+    ember = pCov * max(pFront * 0.9, (cracks + vent * (0.7 + 0.5 * nRing)) * pHeat);
   }
   ember = max(ember, melting * 0.7);
   ph = mix(ph, melt - 0.006, hole);
@@ -348,8 +459,7 @@ Surf surf(vec3 n, int mode) {
 
   // MELT HEAT
   // thin cracks stay red-orange, wide bands reach yellow-white cores
-  vec3 fq = q * vec3(3.0, 6.0, 3.0) + vec3(sin(uTau), 0.0, cos(uTau)) * 0.9;
-  float vein = ridge(fq);
+  float vein = ridged(nVein);
   vein = vein * vein;
   float t = 0.45 + 0.08 * open + 0.12 * s.gap * open + 0.1 * s.gap;
   t += 0.16 * (churn - 0.5) + 0.18 * (vein - 0.35) * (0.4 + open);
@@ -357,7 +467,6 @@ Surf surf(vec3 n, int mode) {
   if (mode == 2) {
     // CONVECTION
     conv = smoothstep(0.0, 0.1, cv.y - cv.x);
-    float swirl = fbm(q * 7.0 - vec3(cos(uTau), 0.0, sin(uTau)) * 1.2);
     t += 0.1 * (conv - 0.6) + 0.12 * (swirl - 0.5);
   }
   t = max(t, bubHot + 0.28 * (churn - 0.5));
@@ -531,7 +640,7 @@ void main() {
   for (int i = 0; i < uBubN; i++) {
     vec4 b = uSpot[i];
     if (b.w <= BURST) continue;
-    vec3 up = normalize(uSpotObj[i].xyz);
+    vec3 up = b.xyz;
     bool landed = grad.w > 0.0 && length(hn - up) < 0.5;
     vec2 bound = sphere(o - up * 1.12, d, 0.55);
     bool flying = b.w < BURST + 0.3 && (bound.x > 0.0 || bound.y > 0.0);
@@ -544,6 +653,10 @@ void main() {
       float kind;
       float delay;
       vec4 pc = piece(i, j, r, lag, kind, delay);
+      // SPATTER SIZE
+      // a burst squeezed into a narrow seam throws smaller drops, less far
+      r *= uSize[i];
+      pc.yz *= uSize[i];
       vec3 dir = ta1 * cos(pc.x) + tb1 * sin(pc.x);
       bool em = kind == 2.0;
       float age = b.w - BURST - delay - pc.w;

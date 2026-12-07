@@ -1,5 +1,15 @@
-import { busy, finish, pass, raf, software, unraf, type Opts, type Pass } from "./gl";
-import { BUBBLES, FULL_VS, MAGMA_FS, MAT_SCALE, SPLASH } from "./shaders";
+import {
+  LinearSRGBColorSpace,
+  Mesh,
+  OrthographicCamera,
+  Vector2,
+  Vector3,
+  WebGLRenderer,
+  type BufferGeometry,
+  type RawShaderMaterial,
+} from "three";
+import { flat, raf, software, tri, unraf, type Opts } from "./gl";
+import { BUBBLES, MAGMA_FS, MAT_SCALE, SPLASH } from "./shaders";
 import { Smoke } from "./smoke";
 
 export type Hud = {
@@ -63,11 +73,17 @@ export class Magma {
   onHud: (h: Hud) => void = () => {};
   onShown: () => void = () => {};
 
-  private gl: WebGL2RenderingContext;
-  private p: Pass;
-  private vao: WebGLVertexArrayObject;
-  private parallel: boolean;
+  private renderer: WebGLRenderer;
+  private cam = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private mesh: Mesh<BufferGeometry, RawShaderMaterial>;
+  private mat: RawShaderMaterial;
+  private res = new Vector2(1, 1);
+  private view = new Vector3();
+  private tau = { value: 0 };
+  private band = { value: 0 };
+  private warm = new Float32Array(4);
   private linked = false;
+  private checked = false;
   private raf = 0;
   private dead = false;
   private visible = false;
@@ -127,33 +143,65 @@ export class Magma {
   private bursts = 0;
   private hudAt = -1e9;
 
-  constructor(
-    private canvas: HTMLCanvasElement | OffscreenCanvas,
-    opts: Opts,
-  ) {
+  constructor(canvas: HTMLCanvasElement | OffscreenCanvas, opts: Opts) {
     this.reduced = opts.reducedMotion;
     this.t = opts.at > 0 ? opts.at : 0;
-    const gl = canvas.getContext("webgl2", {
+    const r = new WebGLRenderer({
+      canvas,
       antialias: false,
       alpha: false,
       depth: false,
       stencil: false,
       powerPreference: "high-performance",
-    }) as WebGL2RenderingContext | null;
-    if (!gl) throw new Error("webgl2 unavailable");
+    });
     // SOFTWARE GL
     // cpu renderers keep the still; ?gl forces the live path
-    if (!opts.forceGl && software(gl)) {
-      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    if (!opts.forceGl && software(r.getContext())) {
+      r.dispose();
+      r.forceContextLoss();
       throw new Error("software gl");
     }
-    this.gl = gl;
-    this.parallel = !!gl.getExtension("KHR_parallel_shader_compile");
-    this.p = pass(gl, FULL_VS, MAGMA_FS);
-    const vao = gl.createVertexArray();
-    if (!vao) throw new Error("no vao");
-    this.vao = vao;
-    this.smoke = Smoke.make(gl, this.parallel);
+    r.debug.checkShaderErrors = import.meta.env.DEV;
+    r.outputColorSpace = LinearSRGBColorSpace;
+    r.autoClear = false;
+    r.setPixelRatio(1);
+    r.setClearColor(0x000000, 1);
+    this.renderer = r;
+    this.mat = flat(
+      MAGMA_FS,
+      {
+        uRes: { value: this.res },
+        uView: { value: this.view },
+        uRot: { value: this.rot },
+        uTau: this.tau,
+        uState: this.band,
+        uHeat: { value: this.warm },
+        uSpot: { value: this.bub },
+        uSeed: { value: this.seed },
+        uShut: { value: this.shut },
+        uSize: { value: this.span },
+        uCells: { value: 27 },
+        uBubN: { value: BUBBLES },
+        uIter: { value: MARCH_ITER },
+        uSplash: { value: SPLASH },
+        uOct: { value: 4 },
+        uOne: { value: 1 },
+      },
+      true,
+    );
+    this.mesh = new Mesh(tri(), this.mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.matrixAutoUpdate = false;
+    // COMPILE
+    // three polls the driver, so linking never blocks a frame
+    r.compileAsync(this.mesh, this.cam).then(
+      () => {
+        this.linked = true;
+        this.wake();
+      },
+      () => {},
+    );
+    this.smoke = Smoke.make(r, this.mesh, this.cam);
   }
 
   // HOST
@@ -265,19 +313,7 @@ export class Magma {
   private frame = (now: number) => {
     this.raf = 0;
     if (!this.visible || this.dead) return;
-    const gl = this.gl;
-    if (!this.linked) {
-      if (this.parallel && busy(gl, this.p)) return this.wake();
-      finish(gl, this.p);
-      this.linked = true;
-      gl.useProgram(this.p.prog);
-      gl.uniform1i(this.p.u.uCells, 27);
-      gl.uniform1i(this.p.u.uBubN, BUBBLES);
-      gl.uniform1i(this.p.u.uIter, MARCH_ITER);
-      gl.uniform1i(this.p.u.uSplash, SPLASH);
-      gl.uniform1i(this.p.u.uOct, 4);
-      gl.uniform1i(this.p.u.uOne, 1);
-    }
+    if (!this.linked) return;
     if (!this.sized) this.resize();
     const rawMs = this.last ? now - this.last : 0;
     const dt = this.last ? Math.min(MAX_DT_S, Math.max(0, rawMs) / 1000) : 0;
@@ -491,43 +527,41 @@ export class Magma {
   }
 
   private draw() {
-    const gl = this.gl;
-    const u = this.p.u;
     const r = this.rot;
     const tau = ((this.t % LOOP_S) / LOOP_S) * Math.PI * 2;
-    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
-    gl.useProgram(this.p.prog);
-    gl.bindVertexArray(this.vao);
-    gl.uniform2f(u.uRes, gl.drawingBufferWidth, gl.drawingBufferHeight);
-    gl.uniform3f(u.uView, this.cx, this.cy, this.rad);
-    gl.uniformMatrix3fv(u.uRot, false, r);
-    gl.uniform1f(u.uTau, tau);
-    gl.uniform1f(u.uState, this.state(tau));
-    const ox = r[0] * this.hx + r[1] * this.hy + r[2] * this.hz;
-    const oy = r[3] * this.hx + r[4] * this.hy + r[5] * this.hz;
-    const oz = r[6] * this.hx + r[7] * this.hy + r[8] * this.hz;
-    gl.uniform4f(u.uHeat, ox, oy, oz, this.heat);
-    gl.uniform4fv(u.uSpot, this.bub);
-    gl.uniform1fv(u.uSeed, this.seed);
-    gl.uniform1fv(u.uShut, this.shut);
-    gl.uniform1fv(u.uSize, this.span);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.disable(gl.BLEND);
+    this.view.set(this.cx, this.cy, this.rad);
+    this.tau.value = tau;
+    this.band.value = this.state(tau);
+    const w = this.warm;
+    w[0] = r[0] * this.hx + r[1] * this.hy + r[2] * this.hz;
+    w[1] = r[3] * this.hx + r[4] * this.hy + r[5] * this.hz;
+    w[2] = r[6] * this.hx + r[7] * this.hy + r[8] * this.hz;
+    w[3] = this.heat;
+    this.mesh.material = this.mat;
+    this.renderer.render(this.mesh, this.cam);
+  }
+
+  // LINK CHECK
+  // a driver that fails a shader draws nothing, so hand over to the still instead
+  private verify() {
+    const gl = this.renderer.getContext();
+    const progs = this.renderer.info.programs ?? [];
+    for (let i = 0; i < progs.length; i++)
+      if (!gl.getProgramParameter(progs[i].program as WebGLProgram, gl.LINK_STATUS))
+        throw new Error("shader link");
+    this.checked = true;
   }
 
   // SMOKE
   // far side, then the ball, then the near side
   private haze(dt: number, live: boolean) {
-    const gl = this.gl;
     const s = this.smoke;
     const on = s !== null && s.ready();
     this.hazy = s !== null && !on;
+    if (!this.checked && !this.hazy) this.verify();
     if (on) s.run(dt, live, this.vYaw, -this.vPitch);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.clearColor(0, 0, 0, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    this.renderer.setRenderTarget(null);
+    this.renderer.clear();
     if (on) s.show(this.cx, this.cy, this.rad, true);
     this.draw();
     if (on) s.show(this.cx, this.cy, this.rad, false);
@@ -546,9 +580,9 @@ export class Magma {
     this.k = k;
     const w = Math.max(1, Math.round(this.cssW * k));
     const h = Math.max(1, Math.round(this.cssH * k));
-    if (this.canvas.width !== w || this.canvas.height !== h) {
-      this.canvas.width = w;
-      this.canvas.height = h;
+    if (this.res.x !== w || this.res.y !== h) {
+      this.renderer.setSize(w, h, false);
+      this.res.set(w, h);
     }
     // LAYOUT
     // centred; raised on tall screens to clear the title
@@ -597,11 +631,11 @@ export class Magma {
     this.dead = true;
     unraf(this.raf);
     this.raf = 0;
-    const gl = this.gl;
     this.smoke?.dispose();
-    gl.deleteProgram(this.p.prog);
-    gl.deleteVertexArray(this.vao);
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    this.mat.dispose();
+    this.mesh.geometry.dispose();
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
   }
 }
 

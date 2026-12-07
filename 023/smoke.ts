@@ -1,5 +1,17 @@
-import { busy, finish, pass, type Pass } from "./gl";
-import { BUBBLES, FULL_VS } from "./shaders";
+import {
+  HalfFloatType,
+  LinearFilter,
+  Vector2,
+  Vector3,
+  WebGLRenderTarget,
+  type BufferGeometry,
+  type Camera,
+  type Mesh,
+  type RawShaderMaterial,
+  type WebGLRenderer,
+} from "three";
+import { flat } from "./gl";
+import { BUBBLES } from "./shaders";
 
 // DOMAIN
 // in sphere radii around the centre, square cells
@@ -15,8 +27,7 @@ const JACOBI = 12;
 const SETTLE_STEPS = 260;
 const QUIET_S = 9;
 
-const HEAD = `#version 300 es
-precision highp float;
+const HEAD = `precision highp float;
 precision highp sampler2D;
 const vec2 ORG = vec2(${X0.toFixed(3)}, ${Y0.toFixed(3)});
 const vec2 DIM = vec2(${W.toFixed(3)}, ${H.toFixed(3)});
@@ -244,7 +255,8 @@ void main() {
   o = vec4(c * a, a);
 }`;
 
-type Target = { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number };
+type Target = WebGLRenderTarget;
+type Quad = Mesh<BufferGeometry, RawShaderMaterial>;
 type Pair = [Target, Target];
 type Name = "advect" | "curl" | "force" | "div" | "jacobi" | "grad" | "dye" | "show";
 
@@ -265,13 +277,16 @@ export class Smoke {
   // xy screen place in radii, z toward the camera, w seconds since the burst
   readonly burst = new Float32Array(BUBBLES * 4);
 
-  private p = {} as Record<Name, Pass>;
+  private m = {} as Record<Name, RawShaderMaterial>;
   private targets: Target[] = [];
   private vel: Pair;
   private pres: Pair;
   private dye: Pair;
   private curl: Target;
   private div: Target;
+  private spin = new Vector2();
+  private view = new Vector3();
+  private clock = { value: 0 };
   private linked = false;
   private acc = 0;
   private time = 0;
@@ -280,42 +295,55 @@ export class Smoke {
 
   // NO FLOAT TARGETS
   // the lava then runs without smoke
-  static make(gl: WebGL2RenderingContext, parallel: boolean) {
+  static make(r: WebGLRenderer, quad: Quad, cam: Camera) {
     const ok =
-      gl.getExtension("EXT_color_buffer_float") ?? gl.getExtension("EXT_color_buffer_half_float");
-    return ok ? new Smoke(gl, parallel) : null;
+      r.extensions.has("EXT_color_buffer_float") || r.extensions.has("EXT_color_buffer_half_float");
+    return ok ? new Smoke(r, quad, cam) : null;
   }
 
   private constructor(
-    private gl: WebGL2RenderingContext,
-    private parallel: boolean,
+    private r: WebGLRenderer,
+    private quad: Quad,
+    private cam: Camera,
   ) {
-    for (const n of NAMES) this.p[n] = pass(gl, FULL_VS, SOURCES[n]);
+    const px = new Vector2(1 / (W * DYE_CELLS), 1 / (H * DYE_CELLS));
+    const jobs: Promise<unknown>[] = [];
+    for (const n of NAMES) {
+      this.m[n] = flat(
+        SOURCES[n],
+        {
+          uVel: { value: null },
+          uPres: { value: null },
+          uCurl: { value: null },
+          uDiv: { value: null },
+          uDye: { value: null },
+          uPx: { value: px },
+          uBurst: { value: this.burst },
+          uSpin: { value: this.spin },
+          uView: { value: this.view },
+          uTime: this.clock,
+          uBack: { value: 0 },
+        },
+        n === "show",
+      );
+      quad.material = this.m[n];
+      jobs.push(r.compileAsync(quad, cam));
+    }
+    Promise.all(jobs).then(
+      () => {
+        this.linked = true;
+      },
+      () => {},
+    );
     this.vel = [this.target(CELLS), this.target(CELLS)];
     this.pres = [this.target(CELLS), this.target(CELLS)];
     this.dye = [this.target(DYE_CELLS), this.target(DYE_CELLS)];
     this.curl = this.target(CELLS);
     this.div = this.target(CELLS);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   ready() {
-    if (this.linked) return true;
-    const gl = this.gl;
-    if (this.parallel) for (const n of NAMES) if (busy(gl, this.p[n])) return false;
-    for (const n of NAMES) {
-      const p = this.p[n];
-      finish(gl, p);
-      gl.useProgram(p.prog);
-      gl.uniform1i(p.u.uVel, 0);
-      gl.uniform1i(p.u.uPres, n === "grad" ? 1 : 0);
-      gl.uniform1i(p.u.uCurl, 1);
-      gl.uniform1i(p.u.uDiv, 1);
-      gl.uniform1i(p.u.uDye, n === "show" ? 0 : 2);
-      gl.uniform2f(p.u.uPx, 1 / (W * DYE_CELLS), 1 / (H * DYE_CELLS));
-    }
-    this.linked = true;
-    return true;
+    return this.linked;
   }
 
   run(dt: number, live: boolean, sx: number, sy: number) {
@@ -339,67 +367,56 @@ export class Smoke {
 
   show(cx: number, cy: number, rad: number, back: boolean) {
     if (this.quiet >= QUIET_S) return;
-    const gl = this.gl;
-    const p = this.p.show;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
-    gl.useProgram(p.prog);
-    this.bind(0, this.dye[0]);
-    gl.uniform3f(p.u.uView, cx, cy, rad);
-    gl.uniform1f(p.u.uTime, this.time);
-    gl.uniform1f(p.u.uBack, back ? 1 : 0);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.disable(gl.BLEND);
+    const m = this.m.show;
+    m.uniforms.uDye.value = this.dye[0].texture;
+    m.uniforms.uBack.value = back ? 1 : 0;
+    this.view.set(cx, cy, rad);
+    this.clock.value = this.time;
+    this.quad.material = m;
+    this.r.setRenderTarget(null);
+    this.r.render(this.quad, this.cam);
   }
 
   private step(sx: number, sy: number) {
-    const gl = this.gl;
-    const p = this.p;
+    const m = this.m;
     this.time += STEP_S;
+    this.clock.value = this.time;
 
-    gl.useProgram(p.advect.prog);
-    this.bind(0, this.vel[0]);
-    this.into(this.vel[1]);
+    m.advect.uniforms.uVel.value = this.vel[0].texture;
+    this.into(m.advect, this.vel[1]);
     swap(this.vel);
 
-    gl.useProgram(p.curl.prog);
-    this.bind(0, this.vel[0]);
-    this.into(this.curl);
+    m.curl.uniforms.uVel.value = this.vel[0].texture;
+    this.into(m.curl, this.curl);
 
-    gl.useProgram(p.force.prog);
-    gl.uniform4fv(p.force.u.uBurst, this.burst);
-    gl.uniform2f(p.force.u.uSpin, sx, sy);
-    gl.uniform1f(p.force.u.uTime, this.time);
-    this.bind(1, this.curl);
-    this.bind(2, this.dye[0]);
-    this.into(this.vel[1]);
+    const f = m.force.uniforms;
+    f.uVel.value = this.vel[0].texture;
+    f.uCurl.value = this.curl.texture;
+    f.uDye.value = this.dye[0].texture;
+    this.spin.set(sx, sy);
+    this.into(m.force, this.vel[1]);
     swap(this.vel);
 
-    gl.useProgram(p.div.prog);
-    this.bind(0, this.vel[0]);
-    this.into(this.div);
+    m.div.uniforms.uVel.value = this.vel[0].texture;
+    this.into(m.div, this.div);
 
-    gl.useProgram(p.jacobi.prog);
-    this.bind(1, this.div);
+    m.jacobi.uniforms.uDiv.value = this.div.texture;
     for (let i = 0; i < JACOBI; i++) {
-      this.bind(0, this.pres[0]);
-      this.into(this.pres[1]);
+      m.jacobi.uniforms.uPres.value = this.pres[0].texture;
+      this.into(m.jacobi, this.pres[1]);
       swap(this.pres);
     }
 
-    gl.useProgram(p.grad.prog);
-    this.bind(0, this.vel[0]);
-    this.bind(1, this.pres[0]);
-    this.into(this.vel[1]);
+    const g = m.grad.uniforms;
+    g.uVel.value = this.vel[0].texture;
+    g.uPres.value = this.pres[0].texture;
+    this.into(m.grad, this.vel[1]);
     swap(this.vel);
 
-    gl.useProgram(p.dye.prog);
-    gl.uniform4fv(p.dye.u.uBurst, this.burst);
-    this.bind(0, this.vel[0]);
-    this.bind(2, this.dye[0]);
-    this.into(this.dye[1]);
+    const d = m.dye.uniforms;
+    d.uVel.value = this.vel[0].texture;
+    d.uDye.value = this.dye[0].texture;
+    this.into(m.dye, this.dye[1]);
     swap(this.dye);
   }
 
@@ -408,46 +425,27 @@ export class Smoke {
     return false;
   }
 
-  private bind(unit: number, t: Target) {
-    const gl = this.gl;
-    gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.bindTexture(gl.TEXTURE_2D, t.tex);
-  }
-
-  private into(t: Target) {
-    const gl = this.gl;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
-    gl.viewport(0, 0, t.w, t.h);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  private into(m: RawShaderMaterial, t: Target) {
+    this.quad.material = m;
+    this.r.setRenderTarget(t);
+    this.r.render(this.quad, this.cam);
   }
 
   private target(cells: number): Target {
-    const gl = this.gl;
-    const tex = gl.createTexture();
-    const fbo = gl.createFramebuffer();
-    if (!tex || !fbo) throw new Error("no target");
-    const w = W * cells;
-    const h = H * cells;
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, w, h);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    const t = { tex, fbo, w, h };
+    const t = new WebGLRenderTarget(W * cells, H * cells, {
+      type: HalfFloatType,
+      minFilter: LinearFilter,
+      magFilter: LinearFilter,
+      depthBuffer: false,
+      generateMipmaps: false,
+    });
     this.targets.push(t);
     return t;
   }
 
   dispose() {
-    const gl = this.gl;
-    for (const n of NAMES) gl.deleteProgram(this.p[n].prog);
-    for (const t of this.targets) {
-      gl.deleteTexture(t.tex);
-      gl.deleteFramebuffer(t.fbo);
-    }
+    for (const n of NAMES) this.m[n].dispose();
+    for (const t of this.targets) t.dispose();
   }
 }
 

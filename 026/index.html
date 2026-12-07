@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Anamorph · Codevember 026</title>
+    <meta
+      name="description"
+      content="A ball of glass on still water at night. The far city only comes sharp inside it. Codevember day 26."
+    />
+    <link
+      rel="preload"
+      href="/fonts/instrument-serif.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/instrument-serif-italic.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#07080b" />
+    <style>
+      /* DARK */
+      /* light type on near-black; doubled selector wins over the shared sheet */
+      :root:root {
+        --bone: #07080b;
+        --bone-hi: #07080b;
+        --ink: #eef0ee;
+        --muted: #9aa3a8;
+        --rule: rgb(238 240 238 / 0.16);
+        --accent: #27c4f5;
+        color-scheme: dark;
+      }
+      html,
+      body {
+        background: #07080b;
+      }
+      body::after {
+        mix-blend-mode: screen;
+        opacity: 0.06;
+      }
+      .cv-figure canvas {
+        touch-action: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+        cursor: grab;
+        opacity: 0;
+        transition: opacity 1.2s cubic-bezier(0.2, 0.7, 0.1, 1);
+      }
+      .cv-figure canvas:active {
+        cursor: grabbing;
+      }
+      .cv-figure canvas[data-cv-shown] {
+        opacity: 1;
+      }
+      .cv-figure canvas:focus-visible {
+        outline: 1px solid var(--ink);
+        outline-offset: -8px;
+      }
+      .fig {
+        position: fixed;
+        top: 64px;
+        right: var(--gutter);
+        margin: 0;
+        color: var(--muted);
+        text-align: right;
+      }
+      .live-only {
+        visibility: hidden;
+      }
+      [data-cv-live] .live-only {
+        visibility: visible;
+      }
+      /* STILL */
+      .still {
+        position: absolute;
+        inset: 0;
+        display: none;
+        background: url("/stills/026-wide.webp") center / cover no-repeat;
+      }
+      @media (max-aspect-ratio: 1/1) {
+        .still {
+          background-image: url("/stills/026-tall.webp");
+        }
+      }
+      [data-cv-still] .still {
+        display: block;
+      }
+      [data-cv-still] [data-cv-canvas] {
+        display: none;
+      }
+      .cv-hud dd {
+        font-variant-numeric: tabular-nums;
+        min-width: 11ch;
+      }
+      @media (max-width: 640px) {
+        .fig {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="cv-top mono">
+      <a href="../">Codevember ’26</a>
+      <span>Day 26 of 30</span>
+      <nav data-cv-nav aria-label="Days"></nav>
+    </header>
+
+    <main data-cv>
+      <div class="cv-figure">
+        <canvas
+          data-cv-canvas
+          tabindex="0"
+          aria-label="A glass ball on dark water. Blurred city lights behind it come sharp inside the ball, where a skyline of towers stands upright. Drag to look around; click or tap the ball, or press Enter, to send a ring across the water."
+        ></canvas>
+        <div
+          class="still"
+          role="img"
+          aria-label="A glass ball on dark water with a sharp neon skyline inside it and blurred city lights behind"
+        ></div>
+      </div>
+
+      <p class="fig mono">Fig. 26<br />Lens ball</p>
+
+      <section class="cv-title">
+        <span class="mono">No. 26</span>
+        <h1>Anamorph<em>.</em></h1>
+        <p><em>A ball of glass on still water.</em> The far city only comes sharp inside it. Drag to look around.</p>
+      </section>
+
+      <aside class="cv-hud mono live-only">
+        <dl>
+          <dt>Light</dt>
+          <dd data-cv-view>Night</dd>
+          <dt>Bearing</dt>
+          <dd data-cv-lock>000°</dd>
+        </dl>
+        <span data-cv-hint>Drag to look around</span>
+      </aside>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

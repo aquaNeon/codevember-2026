@@ -22,6 +22,7 @@ scope.onmessage = (e: MessageEvent<ToWorker>) => {
       return;
     }
     ink.onHud = (h) => send({ t: "hud", h });
+    ink.onBeat = (b) => send({ t: "beat", b });
     ink.onShown = () => send({ t: "shown" });
     ink.onFail = fail;
     d.canvas.addEventListener("webglcontextlost", (ev) => {

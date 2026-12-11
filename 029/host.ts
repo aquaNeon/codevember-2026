@@ -1,7 +1,8 @@
-import type { Hud, Opts, Well } from "./well";
+import type { Beat, Hud, Opts, Well } from "./well";
 
 export type Sink = {
   hud: (h: Hud) => void;
+  beat: (b: Beat) => void;
   shown: () => void;
   fail: () => void;
 };
@@ -22,7 +23,8 @@ type Driver = Pick<Well, Call | "dispose">;
 
 export type ToWorker =
   { t: "init"; canvas: OffscreenCanvas; opts: Opts } | { t: Call; a: unknown[] };
-export type FromWorker = { t: "hud"; h: Hud } | { t: "shown" } | { t: "fail" };
+export type FromWorker =
+  { t: "hud"; h: Hud } | { t: "beat"; b: Beat } | { t: "shown" } | { t: "fail" };
 
 const KEYS = new Set(["Enter", " ", "ArrowRight"]);
 
@@ -54,6 +56,7 @@ export function mount(canvas: HTMLCanvasElement, sink: Sink, opts: Opts) {
     worker.onmessage = (e: MessageEvent<FromWorker>) => {
       const d = e.data;
       if (d.t === "hud") sink.hud(d.h);
+      else if (d.t === "beat") sink.beat(d.b);
       else if (d.t === "shown") sink.shown();
       else fail();
     };
@@ -70,6 +73,7 @@ export function mount(canvas: HTMLCanvasElement, sink: Sink, opts: Opts) {
   async function inPage(): Promise<Driver> {
     const h = new (await import("./well")).Well(canvas, opts);
     h.onHud = sink.hud;
+    h.onBeat = sink.beat;
     h.onShown = sink.shown;
     h.onFail = fail;
     const lost = (e: Event) => {

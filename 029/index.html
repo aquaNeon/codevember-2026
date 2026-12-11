@@ -31,6 +31,7 @@
         --bone: #07080b;
         --bone-hi: #07080b;
         --ink: #eef0ee;
+        --on-ink: #07080b;
         --muted: #9aa3a8;
         --rule: rgb(238 240 238 / 0.16);
         --accent: #e8a35c;
@@ -40,6 +41,7 @@
       /* the far universe is light, so type turns to ink there */
       :root:root[data-cv-paper] {
         --ink: #17161a;
+        --on-ink: #ffffff;
         --muted: #5d584f;
         --rule: rgb(23 22 26 / 0.2);
         --accent: #17161a;
@@ -104,6 +106,12 @@
       [data-cv-still] [data-cv-canvas] {
         display: none;
       }
+      .cv-btn[aria-pressed="true"],
+      .cv-btn:hover,
+      .cv-btn:focus-visible {
+        background: var(--ink);
+        color: var(--on-ink);
+      }
       .cv-hud dd {
         font-variant-numeric: tabular-nums;
         min-width: 11ch;
@@ -152,6 +160,7 @@
           <dd data-cv-beyond>Paper, ink</dd>
         </dl>
         <span data-cv-hint>Click to cross</span>
+        <button type="button" class="cv-btn" data-cv-sound aria-pressed="false">Sound</button>
       </aside>
     </main>
     <script type="module" src="./main.ts"></script>

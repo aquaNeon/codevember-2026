@@ -2,6 +2,7 @@ import "../shared/style.css";
 import { mountNav } from "../shared/nav";
 import type { Hud } from "./well";
 import { mount } from "./host";
+import { Sound } from "./sound";
 
 const DAY = 29;
 const IDLE_MS = 1200; // change start delay cap here
@@ -27,6 +28,15 @@ if (root && !root.hasAttribute("data-cv-mounted")) {
   };
   text(out.hint, coarse ? "Tap to cross" : "Click to cross");
 
+  // SOUND
+  // off until asked, since browsers only allow it after a gesture
+  const sound = new Sound();
+  const soundBtn = root.querySelector<HTMLButtonElement>("[data-cv-sound]");
+  soundBtn?.addEventListener("click", () => {
+    soundBtn.setAttribute("aria-pressed", String(sound.toggle()));
+  });
+  document.addEventListener("visibilitychange", () => sound.visible(!document.hidden));
+
   const hud = (h: Hud) => {
     text(out.world, h.world);
     text(out.beyond, h.beyond);
@@ -40,6 +50,10 @@ if (root && !root.hasAttribute("data-cv-mounted")) {
         canvas,
         {
           hud,
+          beat: (b) => {
+            sound.beat(b);
+            if (import.meta.env.DEV) dispatchEvent(new CustomEvent("cv-beat", { detail: b }));
+          },
           shown: () => {
             canvas.setAttribute("data-cv-shown", "");
             root.setAttribute("data-cv-live", "");
@@ -52,9 +66,10 @@ if (root && !root.hasAttribute("data-cv-mounted")) {
           hold: params.has("hold"),
           at: Number(params.get("at")) || 0,
           small: coarse,
+          show: import.meta.env.DEV ? Number(params.get("show")) || 0 : 0,
         },
       );
-      if (import.meta.env.DEV && params.has("debug")) Object.assign(window, { box });
+      if (import.meta.env.DEV && params.has("debug")) Object.assign(window, { box, sound });
     });
   }
 }

@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Portal · Codevember 029</title>
+    <meta
+      name="description"
+      content="Space sags into a black hole. Fall in, come out in another world. Codevember day 29."
+    />
+    <link
+      rel="preload"
+      href="/fonts/instrument-serif.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/instrument-serif-italic.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#07080b" />
+    <style>
+      /* DARK */
+      /* light type on near-black; doubled selector wins over the shared sheet */
+      :root:root {
+        --bone: #07080b;
+        --bone-hi: #07080b;
+        --ink: #eef0ee;
+        --on-ink: #07080b;
+        --muted: #9aa3a8;
+        --rule: rgb(238 240 238 / 0.16);
+        --accent: #e8a35c;
+        color-scheme: dark;
+      }
+      /* PAPER */
+      /* the far universe is light, so type turns to ink there */
+      :root:root[data-cv-paper] {
+        --ink: #17161a;
+        --on-ink: #ffffff;
+        --muted: #5d584f;
+        --rule: rgb(23 22 26 / 0.2);
+        --accent: #17161a;
+      }
+      [data-cv] * {
+        transition:
+          color 0.5s linear,
+          border-color 0.5s linear;
+      }
+      html,
+      body {
+        background: #07080b;
+      }
+      body::after {
+        mix-blend-mode: screen;
+        opacity: 0.06;
+      }
+      .cv-figure canvas {
+        touch-action: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+        cursor: pointer;
+        opacity: 0;
+        transition: opacity 1.2s cubic-bezier(0.2, 0.7, 0.1, 1);
+      }
+      .cv-figure canvas[data-cv-shown] {
+        opacity: 1;
+      }
+      .cv-figure canvas:focus-visible {
+        outline: 1px solid var(--ink);
+        outline-offset: -8px;
+      }
+      .fig {
+        position: fixed;
+        top: 64px;
+        right: var(--gutter);
+        margin: 0;
+        color: var(--muted);
+        text-align: right;
+      }
+      .live-only {
+        visibility: hidden;
+      }
+      [data-cv-live] .live-only {
+        visibility: visible;
+      }
+      /* STILL */
+      .still {
+        position: absolute;
+        inset: 0;
+        display: none;
+        background: url("/stills/029-wide.webp") center / cover no-repeat;
+      }
+      @media (max-aspect-ratio: 1/1) {
+        .still {
+          background-image: url("/stills/029-tall.webp");
+        }
+      }
+      [data-cv-still] .still {
+        display: block;
+      }
+      [data-cv-still] [data-cv-canvas] {
+        display: none;
+      }
+      .cv-btn[aria-pressed="true"],
+      .cv-btn:hover,
+      .cv-btn:focus-visible {
+        background: var(--ink);
+        color: var(--on-ink);
+      }
+      .cv-hud dd {
+        font-variant-numeric: tabular-nums;
+        min-width: 11ch;
+      }
+      @media (max-width: 640px) {
+        .fig {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="cv-top mono">
+      <a href="../">Codevember ’26</a>
+      <span>Day 29 of 30</span>
+      <nav data-cv-nav aria-label="Days"></nav>
+    </header>
+
+    <main data-cv>
+      <div class="cv-figure">
+        <canvas
+          data-cv-canvas
+          tabindex="0"
+          aria-label="A mesh of space sags into a black hole, with small planets circling it. The view falls into the hole and comes out above another one in a world of different colors, again and again. Move the pointer to look around; click, tap or press Enter to fall faster."
+        ></canvas>
+        <div
+          class="still"
+          role="img"
+          aria-label="A white mesh on black sagging into a black hole"
+        ></div>
+      </div>
+
+      <p class="fig mono">Fig. 29<br />Well</p>
+
+      <section class="cv-title">
+        <span class="mono">No. 29</span>
+        <h1>Portal<em>.</em></h1>
+        <p><em>Space sags into a black hole.</em> Fall in, come out somewhere else.</p>
+      </section>
+
+      <aside class="cv-hud mono live-only">
+        <dl>
+          <dt>Here</dt>
+          <dd data-cv-world>Night, chalk</dd>
+          <dt>Beyond</dt>
+          <dd data-cv-beyond>Paper, ink</dd>
+        </dl>
+        <span data-cv-hint>Click to cross</span>
+        <button type="button" class="cv-btn" data-cv-sound aria-pressed="false">Sound</button>
+      </aside>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
